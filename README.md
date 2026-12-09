@@ -1,0 +1,169 @@
+# HIXL 910B 一体机与 A2/A3 双向 RoCE demo
+
+本仓用于在真实双机环境上联调以下 payload 路径：
+
+```text
+910B 一体机 HBM Tensor MR
+  -> 一体机 Host RoCE NIC / QP
+  -> RoCE 网络
+  -> A2/A3 Device RoCE NIC / QP
+  -> A2/A3 HBM Tensor MR
+```
+
+目标是不为 Tensor 增加 D2H/H2D 中转，由两端分别发起 READ 和 WRITE。TCP 仅交换 HBM 地址、阶段屏障和结果，不传 payload。当前每端、每连接限制为一个连续 HBM Tensor MR、一个 QP，大 Tensor 复用现有分片逻辑。
+
+**这是可供上机联调的实验草案，不是生产可用实现，也未在 NPU/RoCE 实机上跑通。** 用户态 HIXL/HCOMM 无法补齐驱动缺失的 IOMMU、ATS/PASID 或 HBM 映射能力。MR 注册、TCP 建链或 QP 建链成功，都不能单独证明 RDMA 已能读写 HBM。HCOMM 的修改含既有 A2/A3 代码路径上的实验兼容补丁，不是适合直接上游合入的通用实现。
+
+## 1. 仓库与版本
+
+- [hixl](https://github.com/SoulPainter-zhang/hixl)，分支 `feature/host-device-hybrid-v1`：可选的 HOST/DEVICE RoCE endpoint 匹配，以及 Device 完成通知 READ 长度修正。
+- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Hybrid 双 MR 协商、910B Host CPU RoCE endpoint 和 A2/A3 Device RoCE 兼容。
+- [hixl_demo](https://github.com/SoulPainter-zhang/hixl_demo)：固定版本构建、安装、Python 双机 demo、日志采集。
+- **HCCL 不改、不重编**；通过既有运行时接口使用替换后的 HCOMM。
+
+`versions.env` 固定本次 HIXL/HCOMM 的完整 commit。两端必须使用相同的定制代码、CANN 基线和 C/C++ ABI。Hybrid 报文复用原生 `MemMsg` 二进制布局，新旧 Hybrid 协议及不同 ABI 不能混跑。打印或保存的 commit 只标识预期源码，不能证明当前安装的动态库就是由它构建的。
+
+## 2. 前提与风险
+
+- 一体机：910B，只有 Host RoCE 数据网卡。
+- 对端：A2/A3，使用 Device RoCE 数据网卡；两端 NPU 都安装匹配的 CANN、驱动、PyTorch 和 `torch_npu`。
+- 两端 RoCE 的 GID、MTU、路由、PFC/ECN 等已正确配置。先在各自原生支持的场景验证 RoCE，再尝试跨 placement。
+- 构建工具：`git cmake make gcc g++ python3 sha256sum patch pkg-config tar unzip getopt`，以及构建脚本实际调用的其他常规系统工具。
+- 两端若 CPU 架构不同，必须分别在本机构建；只有 CPU 架构、CANN 和依赖环境一致时才复用 `.run` 包。
+- HIXL 使用 `--host --pkg` 仅替换 Host 组件。A2/A3 设备已有的 ops、签名 HIXL 子包必须与源码周版本匹配；HCOMM 全量包及 Device 组件按原厂文档验签。本 demo 不会关闭或绕过签名校验。
+- 安装会覆盖现有 HIXL/HCOMM 文件。操作前停止所有 NPU 任务，备份**版本完全匹配的原厂 HCOMM/HIXL `.run` 包**，并优先制作系统快照。先使用无生产任务的机器。
+
+## 3. 构建、安装与恢复
+
+在两台机器分别执行：
+
+```bash
+git clone https://github.com/SoulPainter-zhang/hixl_demo.git
+cd hixl_demo
+export ASCEND_HOME_PATH=/usr/local/Ascend/ascend-toolkit/latest  # 按实际路径修改
+# 非 root 默认安装根目录为 ${HOME}/Ascend；root 为 /usr/local/Ascend。
+# 如果不同，显式设置 CANN_INSTALL_ROOT，不能设为 toolkit/latest 目录。
+export CANN_INSTALL_ROOT=/usr/local/Ascend
+bash scripts/preflight.sh
+bash scripts/bootstrap.sh
+```
+
+脚本会按 `versions.env` 拉取源码，依次构建：
+
+```text
+hcomm/build_out/cann-hcomm_<version>_linux-<arch>.run
+hixl/build_out/cann-hixl_<version>_linux-<arch>.run
+```
+
+可选的 C++ 编译/单元测试阶段：
+
+```bash
+bash scripts/bootstrap.sh --with-tests
+```
+
+该选项先编译 HCOMM UT/ST，再运行 HIXL C++ UT，最后生成安装包；是否覆盖全部相关路径以项目实际测试清单为准。没有真实设备时应至少完成这一阶段，它仍不能替代双机联调。
+
+确认已停止 NPU 任务并备好原厂包/快照后安装：
+
+```bash
+HIXL_DEMO_CONFIRM_INSTALL=YES bash scripts/install.sh --apply
+# 或构建并安装：
+HIXL_DEMO_CONFIRM_INSTALL=YES bash scripts/bootstrap.sh --install
+```
+
+安装的 Python 模块位于 CANN 根目录下的 `cann/python/site-packages`，脚本已配置对应 `PYTHONPATH`。若 HIXL 安装失败，可能处于“HCOMM 已替换、HIXL 未替换”的部分安装状态，不要恢复业务任务。
+
+自定义包卸载：
+
+```bash
+HIXL_DEMO_CONFIRM_INSTALL=YES bash scripts/install.sh --apply --rollback
+```
+
+**此命令只卸载本次自定义包，不保证恢复原厂文件。** 恢复时请按原厂文档重新安装之前备份、版本匹配的 HCOMM/HIXL 包，或者恢复系统快照，然后验证原生 Host/Host、Device/Device 及原有 HCCL 工作负载。
+
+## 4. 网络参数与启动顺序
+
+- `--local-ip` / `--peer-ip`：两端普通 Host 的管理 IP，用于 HIXL 控制和 demo 的 TCP 控制面；两端必须互通。
+- `--nic-ip`：一体机填写 **Host RoCE IP**；A2/A3 填写 **Device RoCE IP**。
+- 防火墙允许两端 HIXL TCP 端口 `29000`；一体机还监听 demo TCP `29100`。端口均可通过参数修改。
+- 先启动 appliance（监听 TCP 控制连接），再启动 server。两端都会调用 HIXL `connect()`。
+
+示例地址：一体机管理 IP `192.0.2.10`、Host RoCE IP `10.0.0.10`；A2/A3 管理 IP `192.0.2.20`、Device RoCE IP `10.0.1.20`。
+
+一体机：
+
+```bash
+bash scripts/run_demo.sh \
+  --role appliance --device 0 \
+  --local-ip 192.0.2.10 --peer-ip 192.0.2.20 --nic-ip 10.0.0.10 \
+  --bytes 8MiB 2>&1 | tee appliance.log
+```
+
+A2/A3：
+
+```bash
+bash scripts/run_demo.sh \
+  --role server --device 0 \
+  --local-ip 192.0.2.20 --peer-ip 192.0.2.10 --nic-ip 10.0.1.20 \
+  --bytes 8MiB 2>&1 | tee server.log
+```
+
+先用默认 `8MiB` 验证。四个阶段全部输出 `RESULT` 和 `PASS full HBM verification` 后，再逐步测试 `256MiB`、`1GiB` 或业务 Tensor 尺寸，注意 HBM 容量：
+
+1. 一体机 WRITE：一体机 HBM -> A2/A3 HBM。
+2. 一体机 READ：A2/A3 HBM -> 一体机 HBM。
+3. A2/A3 WRITE：A2/A3 HBM -> 一体机 HBM。
+4. A2/A3 READ：一体机 HBM -> A2/A3 HBM。
+
+每个阶段都在目的端 NPU 上全量校验所有字节。`effective_gbps` 是本次同步操作的有效吞吐，不是纯网卡带宽基准。默认操作超时为 120 秒、控制面超时为 300 秒，可用 `--timeout-ms` 和 `--control-timeout-s` 调整。
+
+## 5. Python 调用关系
+
+实际实现见 [peer.py](peer.py) 和 [config.py](hixl_hybrid/config.py)，只使用 HIXL 公共 Python API：
+
+```python
+engine = hixl.Hixl()
+engine.initialize("本机管理IP:29000", options)
+ret, handle = engine.register_mem(
+    hixl.MemDesc(addr=tensor.data_ptr(), len=tensor.numel()),
+    hixl.MemType.MEM_DEVICE)
+ret = engine.connect("对端管理IP:29000", timeout_in_millis=120000)
+
+desc = hixl.TransferOpDesc(
+    local_addr=tensor.data_ptr(), remote_addr=peer_hbm_address,
+    len=tensor.numel())
+ret = engine.transfer_sync(
+    "对端管理IP:29000", hixl.TransferOp.WRITE,  # 或 READ
+    [desc], timeout_in_millis=120000)
+```
+
+`options` 使用 `LocalCommRes version="1.3"`、相同的 `net_instance_id`，一体机声明 `roce:host`，A2/A3 声明 `roce:device`；通过 `roce_config.enable_host_device_hybrid=true` 显式开启跨 placement 匹配。原生匹配优先，开关默认关闭。demo 关闭 BufferPool 和 AutoConnect，保留 Tensor 引用直到 MR 注销，并依次调用 `disconnect()`、`deregister_mem()`、`finalize()`。
+
+Tensor 的 HBM 地址通过 TCP 控制面交换；不要在程序中硬编码对端地址。READ/WRITE 都是发起端本地地址与对端 HBM 地址之间的直接操作。
+
+## 6. 联调判定与日志
+
+两端分别运行：
+
+```bash
+bash scripts/preflight.sh
+bash scripts/collect_logs.sh
+```
+
+将 `appliance.log`、`server.log` 和采集脚本输出的压缩包一起保留。日志可能包含 IP、设备序列号、路径及内核信息，分享前先检查脱敏。
+
+按以下顺序定位：
+
+| 现象 | 判定与下一步 |
+| --- | --- |
+| 初始化提示未知 Hybrid 配置 | 检查加载的 `hixl.__file__`，可能仍加载原厂模块或两端版本不一致。 |
+| `register_mem(MEM_DEVICE)` 返回不支持/无效地址 | 第一道能力闸门失败。检查 Host RoCE 驱动是否有 HBM MR/DMA 映射支持；用户态代码无法绕过。 |
+| MR 成功但 QP/报文协商失败 | 不视为传输成功。检查两端 commit、CANN ABI、双 MR 协商报文及 Device 包。 |
+| 远端 MR 缺失或地址解析失败 | 检查 Host MR 导入后的 `devAddr`、逻辑地址偏移及 key；当前实现仍依赖原生导入路径。 |
+| QP 成功但 READ/WRITE 失败 | 检查 rkey/lkey、GID、MTU、PFC/ECN、DMA 映射和 Device 门铃。 |
+| 传输超时、完成通知或校验失败 | 检查 8 字节 completion READ、TransferPool notify 地址、同 stream 任务顺序和 CQ 错误。 |
+| 小尺寸成功、大 Tensor 失败 | 检查 Host `maxMsgSize_` 与 Device `RDMA_SEND_MAX_SIZE` 分片、MR 边界和超时。 |
+
+本实现沿用了若干需要实机验证的原生假设：Host 写 Device Notify 时使用的远端地址/key，以及非 A5 AICPU 上 payload 与 flag 的顺序。不能用本机 Python 测试或编译结果替代这些验证。
+
+通过本 demo 后，还应回归原生 Host/Host、Device/Device、异常断链和多次初始化/释放，并做长时间及大 Tensor 压力测试。生产化还需另行评估多 MR、多 QP、版本协商、监控和安全隔离。

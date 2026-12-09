@@ -1,0 +1,7 @@
+src/
+build_out/
+logs/
+__pycache__/
+*.py[cod]
+*.log
+*.log
