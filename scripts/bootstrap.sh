@@ -17,6 +17,8 @@ done
 source "${ROOT}/scripts/env.sh"
 # shellcheck source=versions.env
 source "${ROOT}/versions.env"
+printf 'Building HCOMM=%s HIXL=%s with HIXL_PACKAGE_VERSION=%s\n' \
+    "${HCOMM_COMMIT}" "${HIXL_COMMIT}" "${HIXL_PACKAGE_VERSION}"
 for tool in git cmake make gcc g++ python3 sha256sum patch pkg-config tar unzip getopt; do
     command -v "${tool}" >/dev/null || { echo "missing build tool: ${tool}" >&2; exit 2; }
 done
@@ -33,10 +35,12 @@ python3 -c 'import torch, torch_npu' || {
 
 clone_pinned() {
     local name=$1 url=$2 commit=$3 destination="${ROOT}/src/$1"
+    local new_clone=0
     if [[ ! -d "${destination}/.git" ]]; then
         git clone --no-checkout "${url}" "${destination}"
+        new_clone=1
     fi
-    if [[ -n $(git -C "${destination}" status --porcelain) ]]; then
+    if [[ ${new_clone} -eq 0 && -n $(git -C "${destination}" status --porcelain) ]]; then
         echo "local or untracked source changes found in ${destination}; refusing to overwrite them" >&2
         exit 2
     fi

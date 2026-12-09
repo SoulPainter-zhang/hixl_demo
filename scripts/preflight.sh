@@ -14,7 +14,7 @@ if command -v ibv_devices >/dev/null; then
 else
     echo "ibv_devices is unavailable; install rdma-core tools and verify the host RoCE NIC" >&2
 fi
-printf 'CANN=%s\nPinned HCOMM source=%s\nPinned HIXL source=%s\n' \
-    "${ASCEND_HOME_PATH}" "${HCOMM_COMMIT}" "${HIXL_COMMIT}"
+printf 'CANN=%s\nPinned HCOMM source=%s\nPinned HIXL source=%s\nHIXL package version=%s\n' \
+    "${ASCEND_HOME_PATH}" "${HCOMM_COMMIT}" "${HIXL_COMMIT}" "${HIXL_PACKAGE_VERSION}"
 echo "Pins identify the requested source, not the identity of the installed binary."
 echo "MEM_DEVICE registration is only the first capability gate; successful registration does not prove RDMA/HBM works."

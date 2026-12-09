@@ -25,7 +25,7 @@ Python hixl.Hixl
 ## 必要的验证
 
 1. Host 内存必须按网卡驱动要求锁定、注册，不能假设普通 `malloc` 或匿名页可直接 RDMA。
-2. 两端 CANN/HCOMM/HIXL 基线及 CPU ABI 必须匹配；新旧 Hybrid 协议不能混跑。
+2. 两端 CANN/HCOMM/HIXL 基线及 CPU ABI 必须匹配；Hybrid v3 的共享报文使用 48 字节定长内存描述符，不直接复制原生 C++ 对象；v2/v3 不能混跑。
 3. 先测 8 MiB，再测大 Tensor；分别在两端检查目的地址内容。
 4. 当前代码只提供一个共享 Hybrid 编解码实现和单 MR/单 QP 数据路径，不承诺多网口聚合或通用多 MR。
 

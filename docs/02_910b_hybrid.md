@@ -19,7 +19,7 @@ payload 路径不增加 D2H/H2D。`torch.npu` 只负责在各自 HBM 上填充�
 - **HCOMM legacy**：仅对现有 A2/A3 `TransportIbverbs` 增加 Hybrid 协议兼容；原生 Device/Device 不发送新协商报文。
 - **HCCL**：不改、不重编。运行时通过既有动态加载接口使用替换后的 HCOMM。
 
-每端每连接限制为一个连续 HBM MR、一个 QP。大 Tensor 仍复用现有切片逻辑，不需要把 Tensor 拆成多个 MR。双端必须使用相同定制版本，新旧 Hybrid 协议不兼容。
+每端每连接限制为一个连续 HBM MR、一个 QP。大 Tensor 仍复用现有切片逻辑，不需要把 Tensor 拆成多个 MR。双端必须使用相同定制版本；共享 Hybrid v3 报文采用 48 字节定长内存描述符，避免 Host/Device 原生结构体大小和 padding 差异，v2/v3 不兼容。
 
 ## 最重要的可行性闸门
 

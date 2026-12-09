@@ -21,7 +21,9 @@
 - [hixl_demo](https://github.com/SoulPainter-zhang/hixl_demo)：固定版本构建、安装、Python 双机 demo、日志采集。
 - **HCCL 不改、不重编**；通过既有运行时接口使用替换后的 HCOMM。
 
-`versions.env` 固定本次 HIXL/HCOMM 的完整 commit。两端必须使用相同的定制代码、CANN 基线和 C/C++ ABI。Hybrid 报文复用原生 `MemMsg` 二进制布局，新旧 Hybrid 协议及不同 ABI 不能混跑。打印或保存的 commit 只标识预期源码，不能证明当前安装的动态库就是由它构建的。
+`versions.env` 固定本次 HIXL/HCOMM 的完整 commit。两端必须使用相同的定制代码、CANN 基线和 C/C++ ABI。Hybrid v3 使用四块 48 字节定长内存描述符，body 固定为 201 字节，不再依赖 Host/Device 原生 `MemMsg` 的大小或 padding；v2/v3 不能混跑。打印或保存的 commit 只标识预期源码，不能证明当前安装的动态库就是由它构建的。
+
+demo 默认设置 `HIXL_PACKAGE_VERSION=9.2.1`，匹配本次 CANN 9.2.1 联调基线；使用其他匹配源码的 CANN 基线时，构建前执行 `export HIXL_PACKAGE_VERSION=<实际版本>`。该变量只控制安装包版本元数据，不能消除源码或 ABI 不匹配。
 
 ## 2. 前提与风险
 

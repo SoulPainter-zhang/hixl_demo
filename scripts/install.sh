@@ -33,11 +33,11 @@ if [[ ${ACTION} == rollback ]]; then
     for package in "${packages[@]}"; do
         [[ -f "${package}" ]] || { echo "missing saved package: ${package}" >&2; exit 2; }
     done
-    if ! bash "${packages[0]}" --uninstall --quiet --install-path "${CANN_INSTALL_ROOT}"; then
+    if ! bash "${packages[0]}" --uninstall --quiet --install-path="${CANN_INSTALL_ROOT}"; then
         echo "Custom HIXL uninstall failed; rollback may be partial. Do not resume NPU jobs." >&2
         exit 1
     fi
-    if ! bash "${packages[1]}" --uninstall --quiet --install-path "${CANN_INSTALL_ROOT}"; then
+    if ! bash "${packages[1]}" --uninstall --quiet --install-path="${CANN_INSTALL_ROOT}"; then
         echo "Custom HCOMM uninstall failed; HIXL was already uninstalled. Do not resume NPU jobs." >&2
         exit 1
     fi
@@ -62,19 +62,19 @@ cp "${hcomm_packages[0]}" "${SNAPSHOT}/cann-hcomm.run"
 cp "${hixl_packages[0]}" "${SNAPSHOT}/cann-hixl.run"
 (cd "${SNAPSHOT}" && sha256sum cann-hcomm.run cann-hixl.run > packages.sha256)
 {
-    printf 'HCOMM_URL=%s\nHCOMM_COMMIT=%s\nHIXL_URL=%s\nHIXL_COMMIT=%s\n' \
-        "${HCOMM_URL}" "${HCOMM_COMMIT}" "${HIXL_URL}" "${HIXL_COMMIT}"
+    printf 'HCOMM_URL=%s\nHCOMM_COMMIT=%s\nHIXL_URL=%s\nHIXL_COMMIT=%s\nHIXL_PACKAGE_VERSION=%s\n' \
+        "${HCOMM_URL}" "${HCOMM_COMMIT}" "${HIXL_URL}" "${HIXL_COMMIT}" "${HIXL_PACKAGE_VERSION}"
     printf 'ASCEND_HOME_PATH=%s\nCANN_INSTALL_ROOT=%s\n' "${ASCEND_HOME_PATH}" "${CANN_INSTALL_ROOT}"
 } > "${SNAPSHOT}/source.env"
 if command -v npu-smi >/dev/null; then
     npu-smi info > "${SNAPSHOT}/npu-smi-before.txt" 2>&1 || true
 fi
 ln -sfn "${SNAPSHOT}" "${STATE_ROOT}/latest"
-if ! bash "${SNAPSHOT}/cann-hcomm.run" --full --quiet --install-path "${CANN_INSTALL_ROOT}"; then
+if ! bash "${SNAPSHOT}/cann-hcomm.run" --full --quiet --install-path="${CANN_INSTALL_ROOT}"; then
     echo "HCOMM installation failed; HIXL was not installed. Restore vendor packages if files changed." >&2
     exit 1
 fi
-if ! bash "${SNAPSHOT}/cann-hixl.run" --full --quiet --pylocal --install-path "${CANN_INSTALL_ROOT}"; then
+if ! bash "${SNAPSHOT}/cann-hixl.run" --full --quiet --pylocal --install-path="${CANN_INSTALL_ROOT}"; then
     echo "Partial installation: custom HCOMM succeeded but HIXL failed. Do not resume NPU jobs." >&2
     echo "Restore the matching vendor packages or system snapshot before retrying." >&2
     exit 1
