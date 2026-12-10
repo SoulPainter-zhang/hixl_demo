@@ -17,7 +17,7 @@
 ## 1. 仓库与版本
 
 - [hixl](https://github.com/SoulPainter-zhang/hixl)，分支 `feature/host-device-hybrid-v1`：可选的 HOST/DEVICE RoCE endpoint 匹配、Device→Host 本地 8 字节 HBM 完成标志，以及 Host client 与 Device server 的默认端口对齐。
-- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、28 字节 Host DTO 固定区、异常边界、双 MR 协商、独立 verbs 通知 MR、空 Device notify 回退、直接链接 `libibverbs`，以及 Host 控制面逐阶段日志；用于 910B Host CPU RoCE 与 A2/A3 Device RoCE 联调。
+- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、28 字节 Host DTO 固定区、异常边界、双 MR 协商、独立 verbs 通知 MR、空 Device notify 回退、直接链接 `libibverbs`、完整离线依赖准备，以及 Host/Device 控制面和 QP 分阶段日志；用于 910B Host CPU RoCE 与 A2/A3 Device RoCE 联调。
 - [hixl_demo](https://github.com/SoulPainter-zhang/hixl_demo)：固定版本构建、安装、Python 双机 demo、日志采集。
 - **HCCL 不改、不重编**；通过既有运行时接口使用替换后的 HCOMM。
 
@@ -30,7 +30,7 @@ demo 默认设置 `HIXL_PACKAGE_VERSION=9.2.1`，匹配本次 CANN 9.2.1 联调�
 - 一体机：910B，只有 Host RoCE 数据网卡。
 - 对端：A2/A3，使用 Device RoCE 数据网卡；两端 NPU 都安装匹配的 CANN、驱动、PyTorch 和 `torch_npu`。
 - 两端 RoCE 的 GID、MTU、路由、PFC/ECN 等已正确配置。先在各自原生支持的场景验证 RoCE，再尝试跨 placement。
-- 构建工具：`git cmake make gcc g++ python3 sha256sum patch pkg-config tar unzip getopt`，以及构建脚本实际调用的其他常规系统工具。
+- 构建工具：`git cmake make gcc g++ python3 sha256sum curl patch pkg-config tar unzip getopt`，以及构建脚本实际调用的其他常规系统工具。
 - 两端若 CPU 架构不同，必须分别在本机构建；只有 CPU 架构、CANN 和依赖环境一致时才复用 `.run` 包。
 - HIXL 使用 `--host --pkg` 仅替换 Host 组件。A2/A3 设备已有的 ops、签名 HIXL 子包必须与源码周版本匹配；HCOMM 全量包及 Device 组件按原厂文档验签。本 demo 不会关闭或绕过签名校验。
 - 安装会覆盖现有 HIXL/HCOMM 文件。操作前停止所有 NPU 任务，备份**版本完全匹配的原厂 HCOMM/HIXL `.run` 包**，并优先制作系统快照。先使用无生产任务的机器。
@@ -50,7 +50,18 @@ bash scripts/preflight.sh
 bash scripts/bootstrap.sh --with-tests
 ```
 
-脚本会按 `versions.env` 拉取源码。如果源码目录已经有未提交或未跟踪文件，`bootstrap.sh` 会拒绝覆盖；请保留该目录用于审计，在新的 demo 目录重试。两端构建完成后，分别核对实际 `HEAD` 与 `versions.env` 中的完整 commit 一致：
+脚本会按 `versions.env` 拉取源码，并在任何构建前准备产品、UT 和 ST 共用的 HCOMM 完整依赖缓存。mockcpp Python 3 补丁已入 HCOMM 仓，不再使用 0 字节占位文件；json、hcomm-utils、CANN cmake 及 UT/ST 依赖都按固定版本和 SHA256 校验。默认缓存目录是 `src/hcomm/third_party`，可用 `HCOMM_3RD_PARTY_PATH` 改为独立目录复用。首次准备依赖需要下载和校验多个包，请留足磁盘和时间。
+
+离线机器不能直接复用其他 CPU 架构的缓存。在相同 `x86_64` 或 `aarch64` 架构的联网机器上执行：
+
+```bash
+git clone --branch feature/host-device-hybrid-v1 --single-branch https://github.com/SoulPainter-zhang/hcomm.git hcomm
+bash hcomm/scripts/download_3rd_party.sh --3rd_party=<缓存目录>
+```
+
+复制**整个缓存目录**到离线机器，再设置 `HCOMM_3RD_PARTY_PATH=<完整缓存目录>` 后运行 `bootstrap.sh`。不要只复制 `pkg` 子目录，也不要依赖构建过程中的临时下载。
+
+如果源码目录已经有未提交或未跟踪文件，`bootstrap.sh` 会拒绝覆盖；请保留该目录用于审计，在新的 demo 目录重试。两端构建完成后，分别核对实际 `HEAD` 与 `versions.env` 中的完整 commit 一致：
 
 ```bash
 git -C src/hcomm rev-parse HEAD
@@ -173,11 +184,14 @@ bash scripts/collect_logs.sh
 3. Hybrid v3 body 为 201 字节，Host 控制面交换完成，两端 QP/Channel 进入 Ready，双向建链端口和 `channelName` 一致。
 4. 默认四阶段均输出 `RESULT` 和 `PASS full HBM verification`。任何阶段失败都要保留两端完整日志和第一条新错误。
 
-本轮 Host 日志包含 `[HybridHost][stage=...]`。保留两端最后一条该阶段日志及紧随其后的第一条新错误：
+本轮 Host 日志包含 `[HybridHost][stage=...]`，Device 日志包含 `[HybridDevice][stage=...]`。新增 `[QpConnectAsync]` 和 `[HybridQp]` 日志用于细分 QP 建链。请保留两端同一时间段的完整日志，不要只截取最后一个报错：
 
 - 最后停在 `IbvRegMr`：核对日志中的 PD、size、MR 和 `errno`，结合第一条 ERROR 判断是 Host 堆内存注册失败/阻塞，还是已经进入后续等待；不要预设本轮修复了 Host 阻塞。
-- 最后停在 `SendHeader`、`RecvHeader`、`SendBody` 或 `RecvBody`：对照对端相应的发送/接收阶段，检查控制面报文长度、解析结果和第一条错误。本轮新增日志用于定位，不代表控制面已经完成。
-- 只有两端控制面交换均完成、日志进入 QP Ready 等待后，才继续排查 RoCE 的 GID、MTU、PFC/ECN 和路由；MR 导入或 QP Ready 本身不代表 HBM 数据传输成功。
+- 最后停在 `SendHeader`、`RecvHeader`、`SendBody` 或 `RecvBody`：对照对端相应的发送/接收阶段，检查控制面报文长度、解析结果和第一条错误。这些日志用于定位，不代表控制面已经完成。
+- 只有 `Enter`、没有 `DriverReturn`：阻塞发生在 `dlRaQpConnectAsync` 的 RA/RS/驱动调用内部，用户态重试循环尚未执行。请提供该日志、驱动日志和线程栈；不要继续修改超时或靠 `LD_PRELOAD` 绕过。
+- 已有 `DriverReturn`：记录 `ret` 和 `retryCount`。非 `SOCK_EAGAIN` 错误会立即返回；持续 `SOCK_EAGAIN` 才进入重试。`Complete` 表示驱动调用已返回成功，不等价于 QP 状态已 Ready。
+- 持续出现 `[stage=QpStatus] pending` 或最终 `timeout`：提供 `raRet`、`qpStatus`、`qpHandle`、`fdHandle` 和 index，检查 GID、MTU、路由、PFC/ECN 及驱动状态。不得据此猜测 HBM MR 已成功读写。
+- 两端 QP Ready 后，旧版 Host 还会发送并等待一个旧协议的同步字节，而 Device Hybrid 没有对应收发，存在确定的不对称。本版本在 Host 的 Hybrid 路径跳过该旧握手，保留原生 Host/Host 路径不变；Device 的 header/body 仍保留。此项仍需实机回归，不能当成 QP 驱动问题已修复。
 
 按以下顺序定位：
 

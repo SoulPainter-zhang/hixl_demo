@@ -19,7 +19,7 @@ source "${ROOT}/scripts/env.sh"
 source "${ROOT}/versions.env"
 printf 'Building HCOMM=%s HIXL=%s with HIXL_PACKAGE_VERSION=%s\n' \
     "${HCOMM_COMMIT}" "${HIXL_COMMIT}" "${HIXL_PACKAGE_VERSION}"
-for tool in git cmake make gcc g++ python3 sha256sum patch pkg-config tar unzip getopt; do
+for tool in git cmake make gcc g++ python3 sha256sum curl patch pkg-config tar unzip getopt; do
     command -v "${tool}" >/dev/null || { echo "missing build tool: ${tool}" >&2; exit 2; }
 done
 for pin in "${HCOMM_COMMIT}" "${HIXL_COMMIT}"; do
@@ -50,15 +50,20 @@ clone_pinned() {
 }
 
 clone_pinned hcomm "${HCOMM_URL}" "${HCOMM_COMMIT}"
+HCOMM_3RD_PARTY_PATH=${HCOMM_3RD_PARTY_PATH:-${ROOT}/src/hcomm/third_party}
+bash "${ROOT}/src/hcomm/scripts/download_3rd_party.sh" --3rd_party "${HCOMM_3RD_PARTY_PATH}"
 clone_pinned hixl "${HIXL_URL}" "${HIXL_COMMIT}"
 JOBS=${JOBS:-8}
 [[ ${JOBS} =~ ^[1-9][0-9]*$ ]] || { echo "JOBS must be a positive integer" >&2; exit 2; }
 if [[ ${RUN_TESTS} -eq 1 ]]; then
-    (cd "${ROOT}/src/hcomm" && bash build.sh --ut --noexec -p "${ASCEND_HOME_PATH}" "-j${JOBS}")
-    (cd "${ROOT}/src/hcomm" && bash build.sh --st --noexec -p "${ASCEND_HOME_PATH}" "-j${JOBS}")
+    (cd "${ROOT}/src/hcomm" && bash build.sh --ut --noexec -p "${ASCEND_HOME_PATH}" "-j${JOBS}" \
+        --cann_3rd_lib_path="${HCOMM_3RD_PARTY_PATH}")
+    (cd "${ROOT}/src/hcomm" && bash build.sh --st --noexec -p "${ASCEND_HOME_PATH}" "-j${JOBS}" \
+        --cann_3rd_lib_path="${HCOMM_3RD_PARTY_PATH}")
     (cd "${ROOT}/src/hixl" && bash tests/run_test.sh -t cpp -s hixl)
 fi
-bash "${ROOT}/src/hcomm/build.sh" --pkg --full -p "${ASCEND_HOME_PATH}" "-j${JOBS}"
+bash "${ROOT}/src/hcomm/build.sh" --pkg --full -p "${ASCEND_HOME_PATH}" "-j${JOBS}" \
+    --cann_3rd_lib_path="${HCOMM_3RD_PARTY_PATH}"
 bash "${ROOT}/src/hixl/build.sh" --host --pkg "-j${JOBS}"
 
 hcomm_packages=("${ROOT}/src/hcomm/build_out/cann-hcomm_"*.run)

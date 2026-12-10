@@ -55,6 +55,22 @@ class ScriptTest(unittest.TestCase):
             self.assertIn("refusing to overwrite", result.stderr)
             self.assertEqual((clone / "payload.txt").read_text(encoding="utf-8"), "local edit\n")
 
+    def test_hcomm_dependency_cache_is_prepared_before_builds(self):
+        bootstrap = (ROOT / "scripts" / "bootstrap.sh").read_text(encoding="utf-8")
+        self.assertRegex(bootstrap, r"for tool in [^\n]*\bcurl\b")
+        cache = 'HCOMM_3RD_PARTY_PATH=${HCOMM_3RD_PARTY_PATH:-${ROOT}/src/hcomm/third_party}'
+        prepare = (
+            'bash "${ROOT}/src/hcomm/scripts/download_3rd_party.sh" '
+            '--3rd_party "${HCOMM_3RD_PARTY_PATH}"')
+        clone_hcomm = 'clone_pinned hcomm "${HCOMM_URL}" "${HCOMM_COMMIT}"'
+        clone_hixl = 'clone_pinned hixl "${HIXL_URL}" "${HIXL_COMMIT}"'
+        self.assertLess(bootstrap.index(clone_hcomm), bootstrap.index(cache))
+        self.assertLess(bootstrap.index(cache), bootstrap.index(prepare))
+        self.assertLess(bootstrap.index(prepare), bootstrap.index(clone_hixl))
+        self.assertEqual(bootstrap.count('--cann_3rd_lib_path="${HCOMM_3RD_PARTY_PATH}"'), 3)
+        first_build = bootstrap.index('bash build.sh --ut --noexec')
+        self.assertLess(bootstrap.index(prepare), first_build)
+
     def test_all_run_install_and_rollback_arguments_use_equals(self):
         script = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
         calls = [line for line in script.splitlines() if "bash " in line and "--install-path" in line]
