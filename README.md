@@ -60,8 +60,8 @@ git -C src/hixl rev-parse HEAD
 构建产物为：
 
 ```text
-hcomm/build_out/cann-hcomm_<version>_linux-<arch>.run
-hixl/build_out/cann-hixl_<version>_linux-<arch>.run
+src/hcomm/build_out/cann-hcomm_<version>_linux-<arch>.run
+src/hixl/build_out/cann-hixl_<version>_linux-<arch>.run
 ```
 
 `--with-tests` 先编译 HCOMM UT/ST，再运行 HIXL C++ UT，最后生成安装包；任一阶段失败都不要安装。是否覆盖全部相关路径以项目实际测试清单为准。没有真实设备时应至少完成这一阶段，它仍不能替代双机联调。只有明确不需要本轮编译验证时，才可省略 `--with-tests` 执行 `bash scripts/bootstrap.sh`。
