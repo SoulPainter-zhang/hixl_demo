@@ -16,12 +16,12 @@
 
 ## 1. 仓库与版本
 
-- [hixl](https://github.com/SoulPainter-zhang/hixl)，分支 `feature/host-device-hybrid-v1`：可选的 HOST/DEVICE RoCE endpoint 匹配，以及 Device 完成通知 READ 长度修正。
-- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Hybrid 双 MR 协商、910B Host CPU RoCE endpoint 和 A2/A3 Device RoCE 兼容。
+- [hixl](https://github.com/SoulPainter-zhang/hixl)，分支 `feature/host-device-hybrid-v1`：可选的 HOST/DEVICE RoCE endpoint 匹配、Device→Host 本地 8 字节 HBM 完成标志，以及 Hybrid server 默认端口对齐。
+- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、异常边界、双 MR 协商、独立 verbs 通知 MR，以及 910B Host CPU RoCE 与 A2/A3 Device RoCE 兼容。
 - [hixl_demo](https://github.com/SoulPainter-zhang/hixl_demo)：固定版本构建、安装、Python 双机 demo、日志采集。
 - **HCCL 不改、不重编**；通过既有运行时接口使用替换后的 HCOMM。
 
-`versions.env` 固定本次 HIXL/HCOMM 的完整 commit。两端必须使用相同的定制代码、CANN 基线和 C/C++ ABI。Hybrid v3 使用四块 48 字节定长内存描述符，body 固定为 201 字节，不再依赖 Host/Device 原生 `MemMsg` 的大小或 padding；v2/v3 不能混跑。打印或保存的 commit 只标识预期源码，不能证明当前安装的动态库就是由它构建的。
+`versions.env` 固定本次 HIXL/HCOMM 的完整 commit。两端必须使用相同的定制代码、CANN 基线和 C/C++ ABI。Hybrid v3 使用四块 48 字节定长内存描述符，body 固定为 201 字节，不再依赖 Host/Device 原生 `MemMsg` 的大小或 padding；v2/v3 不能混跑。Host 导入 Device 的 64 位 legacy RDMA blob 时读取 `devAddr/lkey`；Device 导入 Host DTO 时先校验完整长度，再转成 Device 侧既有 33 字节 RDMA blob，Device 原生导出格式不变。打印或保存的 commit 只标识预期源码，不能证明当前安装的动态库就是由它构建的。
 
 demo 默认设置 `HIXL_PACKAGE_VERSION=9.2.1`，匹配本次 CANN 9.2.1 联调基线；使用其他匹配源码的 CANN 基线时，构建前执行 `export HIXL_PACKAGE_VERSION=<实际版本>`。该变量只控制安装包版本元数据，不能消除源码或 ABI 不匹配。
 
@@ -37,33 +37,34 @@ demo 默认设置 `HIXL_PACKAGE_VERSION=9.2.1`，匹配本次 CANN 9.2.1 联调�
 
 ## 3. 构建、安装与恢复
 
-在两台机器分别执行：
+在两台机器分别执行。**本轮不要复用容器内临时修改过的源码目录，也不要沿用旧的 `build_out`；从全新目录拉取本仓：**
 
 ```bash
-git clone https://github.com/SoulPainter-zhang/hixl_demo.git
-cd hixl_demo
+git clone https://github.com/SoulPainter-zhang/hixl_demo.git hixl_demo_next
+cd hixl_demo_next
 export ASCEND_HOME_PATH=/usr/local/Ascend/ascend-toolkit/latest  # 按实际路径修改
 # 非 root 默认安装根目录为 ${HOME}/Ascend；root 为 /usr/local/Ascend。
 # 如果不同，显式设置 CANN_INSTALL_ROOT，不能设为 toolkit/latest 目录。
 export CANN_INSTALL_ROOT=/usr/local/Ascend
 bash scripts/preflight.sh
-bash scripts/bootstrap.sh
+bash scripts/bootstrap.sh --with-tests
 ```
 
-脚本会按 `versions.env` 拉取源码，依次构建：
+脚本会按 `versions.env` 拉取源码。如果源码目录已经有未提交或未跟踪文件，`bootstrap.sh` 会拒绝覆盖；请保留该目录用于审计，在新的 demo 目录重试。两端构建完成后，分别核对实际 `HEAD` 与 `versions.env` 中的完整 commit 一致：
+
+```bash
+git -C src/hcomm rev-parse HEAD
+git -C src/hixl rev-parse HEAD
+```
+
+构建产物为：
 
 ```text
 hcomm/build_out/cann-hcomm_<version>_linux-<arch>.run
 hixl/build_out/cann-hixl_<version>_linux-<arch>.run
 ```
 
-可选的 C++ 编译/单元测试阶段：
-
-```bash
-bash scripts/bootstrap.sh --with-tests
-```
-
-该选项先编译 HCOMM UT/ST，再运行 HIXL C++ UT，最后生成安装包；是否覆盖全部相关路径以项目实际测试清单为准。没有真实设备时应至少完成这一阶段，它仍不能替代双机联调。
+`--with-tests` 先编译 HCOMM UT/ST，再运行 HIXL C++ UT，最后生成安装包；任一阶段失败都不要安装。是否覆盖全部相关路径以项目实际测试清单为准。没有真实设备时应至少完成这一阶段，它仍不能替代双机联调。只有明确不需要本轮编译验证时，才可省略 `--with-tests` 执行 `bash scripts/bootstrap.sh`。
 
 确认已停止 NPU 任务并备好原厂包/快照后安装：
 
@@ -73,7 +74,7 @@ HIXL_DEMO_CONFIRM_INSTALL=YES bash scripts/install.sh --apply
 HIXL_DEMO_CONFIRM_INSTALL=YES bash scripts/bootstrap.sh --install
 ```
 
-安装的 Python 模块位于 CANN 根目录下的 `cann/python/site-packages`，脚本已配置对应 `PYTHONPATH`。若 HIXL 安装失败，可能处于“HCOMM 已替换、HIXL 未替换”的部分安装状态，不要恢复业务任务。
+安装的 Python 模块位于 CANN 根目录下的 `cann/python/site-packages`，脚本已配置对应 `PYTHONPATH`。若 HIXL 安装失败，可能处于“HCOMM 已替换、HIXL 未替换”的部分安装状态，不要恢复业务任务。安装完成后两端都启动全新进程，不复用旧进程、旧监听或旧的容器内动态库。
 
 自定义包卸载：
 
@@ -87,8 +88,8 @@ HIXL_DEMO_CONFIRM_INSTALL=YES bash scripts/install.sh --apply --rollback
 
 - `--local-ip` / `--peer-ip`：两端普通 Host 的管理 IP，用于 HIXL 控制和 demo 的 TCP 控制面；两端必须互通。
 - `--nic-ip`：一体机填写 **Host RoCE IP**；A2/A3 填写 **Device RoCE IP**。
-- 防火墙允许两端 HIXL TCP 端口 `29000`；一体机还监听 demo TCP `29100`。端口均可通过参数修改。
-- 先启动 appliance（监听 TCP 控制连接），再启动 server。两端都会调用 HIXL `connect()`。
+- 防火墙允许两端 HIXL TCP 端口 `29000`；一体机还监听 demo TCP `29100`。端口均可通过参数修改。Hybrid RoCE 的建链 socket 默认使用 `60001`，Host client 从 server 响应继承该端口，Device server 端口为 0 时也使用相同默认值；不要为 Device client 另加监听。
+- 先启动 appliance（监听 TCP 控制连接），再启动 server。两端都会调用 HIXL `connect()`，默认双向四阶段传输才是验收路径，单方向定位不能替代。
 
 示例地址：一体机管理 IP `192.0.2.10`、Host RoCE IP `10.0.0.10`；A2/A3 管理 IP `192.0.2.20`、Device RoCE IP `10.0.1.20`。
 
@@ -154,6 +155,13 @@ bash scripts/collect_logs.sh
 
 将 `appliance.log`、`server.log` 和采集脚本输出的压缩包一起保留。日志可能包含 IP、设备序列号、路径及内核信息，分享前先检查脱敏。
 
+本轮按以下顺序检查，不要跳过后续阶段：
+
+1. 两端 HBM payload 注册成功，并且双向 `MemImport` 均成功；193 字节 legacy 描述符不得再触发 `std::bad_alloc`，Host DTO 不得再产生非法 `RmaMemType`。
+2. 两端都有独立 8 字节 completion。Host 保留完整 32768 字节 flag MR，只在 wire 中发布首 8 字节；Host 的三个通知区分别使用独立 verbs MR，不走 `HrtRaMrReg`。
+3. Hybrid v3 body 为 201 字节，两端 QP/Channel 进入 Ready，双向建链端口和 `channelName` 一致。
+4. 默认四阶段均输出 `RESULT` 和 `PASS full HBM verification`。任何阶段失败都要保留两端完整日志和第一条新错误。
+
 按以下顺序定位：
 
 | 现象 | 判定与下一步 |
@@ -161,11 +169,13 @@ bash scripts/collect_logs.sh
 | 初始化提示未知 Hybrid 配置 | 检查加载的 `hixl.__file__`，可能仍加载原厂模块或两端版本不一致。 |
 | `register_mem(MEM_DEVICE)` 返回不支持/无效地址 | 第一道能力闸门失败。检查 Host RoCE 驱动是否有 HBM MR/DMA 映射支持；用户态代码无法绕过。 |
 | MR 成功但 QP/报文协商失败 | 不视为传输成功。检查两端 commit、CANN ABI、双 MR 协商报文及 Device 包。 |
-| 远端 MR 缺失或地址解析失败 | 检查 Host MR 导入后的 `devAddr`、逻辑地址偏移及 key；当前实现仍依赖原生导入路径。 |
+| 远端 MR 缺失、导入异常或地址解析失败 | 检查 legacy/DTO 编解码、Host 的 `devAddr/lkey`、Device 的 `addr/size/rkey`；确认两端使用本轮同一 commit，先收集第一条导入错误。 |
 | QP 成功但 READ/WRITE 失败 | 检查 rkey/lkey、GID、MTU、PFC/ECN、DMA 映射和 Device 门铃。 |
 | 传输超时、完成通知或校验失败 | 检查 8 字节 completion READ、TransferPool notify 地址、同 stream 任务顺序和 CQ 错误。 |
 | 小尺寸成功、大 Tensor 失败 | 检查 Host `maxMsgSize_` 与 Device `RDMA_SEND_MAX_SIZE` 分片、MR 边界和超时。 |
 
-本实现沿用了若干需要实机验证的原生假设：Host 写 Device Notify 时使用的远端地址/key，以及非 A5 AICPU 上 payload 与 flag 的顺序。不能用本机 Python 测试或编译结果替代这些验证。
+若仍出现 `bad_function_call`，在**新进程启动前**用 gdb 设置 `catch throw`，异常停下后执行 `thread apply all bt full`，并提供两端第一条新错误及完整日志。不要靠增加延迟、忽略 bind、缩小已注册 MR 或吞异常继续试错。
+
+本实现仍需实机验证 Host 直接注册/解注册 verbs MR 的驱动语义、Device AICPU 对独立 HBM completion 的 READ，以及 HBM DMA 映射。不能用本机 Python 测试或编译结果替代这些验证。
 
 通过本 demo 后，还应回归原生 Host/Host、Device/Device、异常断链和多次初始化/释放，并做长时间及大 Tensor 压力测试。生产化还需另行评估多 MR、多 QP、版本协商、监控和安全隔离。
