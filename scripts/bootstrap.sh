@@ -71,6 +71,19 @@ hixl_packages=("${ROOT}/src/hixl/build_out/cann-hixl_"*.run)
     echo "expected exactly one HIXL .run package; found ${#hixl_packages[@]}" >&2
     exit 1
 }
+check_hixl_package_version() {
+    local actual_version
+    actual_version=$(bash "$1" --version) || {
+        echo "failed to read HIXL package version from $1" >&2
+        return 1
+    }
+    actual_version=${actual_version%$'\r'}
+    [[ ${actual_version} != *$'\n'* && ${actual_version} == "${HIXL_PACKAGE_VERSION}" ]] || {
+        echo "HIXL package version mismatch: expected ${HIXL_PACKAGE_VERSION}, actual ${actual_version}" >&2
+        return 1
+    }
+}
+check_hixl_package_version "${hixl_packages[0]}"
 packages=("${hcomm_packages[0]}" "${hixl_packages[0]}")
 mkdir -p "${ROOT}/build_out"
 sha256sum "${packages[@]}" | tee "${ROOT}/build_out/packages.sha256"

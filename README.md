@@ -16,12 +16,12 @@
 
 ## 1. 仓库与版本
 
-- [hixl](https://github.com/SoulPainter-zhang/hixl)，分支 `feature/host-device-hybrid-v1`：可选的 HOST/DEVICE RoCE endpoint 匹配、Device→Host 本地 8 字节 HBM 完成标志，以及 Hybrid server 默认端口对齐。
-- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、异常边界、双 MR 协商、独立 verbs 通知 MR，以及 910B Host CPU RoCE 与 A2/A3 Device RoCE 兼容。
+- [hixl](https://github.com/SoulPainter-zhang/hixl)，分支 `feature/host-device-hybrid-v1`：可选的 HOST/DEVICE RoCE endpoint 匹配、Device→Host 本地 8 字节 HBM 完成标志，以及 Host client 与 Device server 的默认端口对齐。
+- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、28 字节 Host DTO 固定区、异常边界、双 MR 协商、独立 verbs 通知 MR、空 Device notify 回退、直接链接 `libibverbs`，以及 Host 控制面逐阶段日志；用于 910B Host CPU RoCE 与 A2/A3 Device RoCE 联调。
 - [hixl_demo](https://github.com/SoulPainter-zhang/hixl_demo)：固定版本构建、安装、Python 双机 demo、日志采集。
 - **HCCL 不改、不重编**；通过既有运行时接口使用替换后的 HCOMM。
 
-`versions.env` 固定本次 HIXL/HCOMM 的完整 commit。两端必须使用相同的定制代码、CANN 基线和 C/C++ ABI。Hybrid v3 使用四块 48 字节定长内存描述符，body 固定为 201 字节，不再依赖 Host/Device 原生 `MemMsg` 的大小或 padding；v2/v3 不能混跑。Host 导入 Device 的 64 位 legacy RDMA blob 时读取 `devAddr/lkey`；Device 导入 Host DTO 时先校验完整长度，再转成 Device 侧既有 33 字节 RDMA blob，Device 原生导出格式不变。打印或保存的 commit 只标识预期源码，不能证明当前安装的动态库就是由它构建的。
+`versions.env` 固定本次 HIXL/HCOMM 的完整 commit。两端必须使用相同的定制代码、CANN 基线和 C/C++ ABI。Hybrid v3 使用四块 48 字节定长内存描述符，body 固定为 201 字节，不再依赖 Host/Device 原生 `MemMsg` 的大小或 padding；Host DTO 固定区为 28 字节，包含两个 8 字节字符串长度字段，v2/v3 不能混跑。Host 导入 Device 的 64 位 legacy RDMA blob 时读取 `devAddr/lkey`；Device 导入 Host DTO 时先校验完整长度，再转成 Device 侧既有 33 字节 RDMA blob，Device 原生导出格式不变。打印或保存的 commit 只标识预期源码，不能证明当前安装的动态库就是由它构建的。
 
 demo 默认设置 `HIXL_PACKAGE_VERSION=9.2.1`，匹配本次 CANN 9.2.1 联调基线；使用其他匹配源码的 CANN 基线时，构建前执行 `export HIXL_PACKAGE_VERSION=<实际版本>`。该变量只控制安装包版本元数据，不能消除源码或 ABI 不匹配。
 
@@ -66,6 +66,8 @@ src/hixl/build_out/cann-hixl_<version>_linux-<arch>.run
 
 `--with-tests` 先编译 HCOMM UT/ST，再运行 HIXL C++ UT，最后生成安装包；任一阶段失败都不要安装。是否覆盖全部相关路径以项目实际测试清单为准。没有真实设备时应至少完成这一阶段，它仍不能替代双机联调。只有明确不需要本轮编译验证时，才可省略 `--with-tests` 执行 `bash scripts/bootstrap.sh`。
 
+生成安装包后，`bootstrap.sh` 会执行 `bash <cann-hixl包> --version`，输出必须严格等于 `HIXL_PACKAGE_VERSION`（默认 `9.2.1`）。版本不匹配或输出多行 usage 时，脚本直接失败，禁止安装；不要通过修改安装元数据绕过 CANN 版本或 ABI 不匹配。
+
 确认已停止 NPU 任务并备好原厂包/快照后安装：
 
 ```bash
@@ -74,7 +76,16 @@ HIXL_DEMO_CONFIRM_INSTALL=YES bash scripts/install.sh --apply
 HIXL_DEMO_CONFIRM_INSTALL=YES bash scripts/bootstrap.sh --install
 ```
 
-安装的 Python 模块位于 CANN 根目录下的 `cann/python/site-packages`，脚本已配置对应 `PYTHONPATH`。若 HIXL 安装失败，可能处于“HCOMM 已替换、HIXL 未替换”的部分安装状态，不要恢复业务任务。安装完成后两端都启动全新进程，不复用旧进程、旧监听或旧的容器内动态库。
+安装的 Python 模块位于 CANN 根目录下的 `cann/python/site-packages`，脚本已配置对应 `PYTHONPATH`。若 HIXL 安装失败，可能处于“HCOMM 已替换、HIXL 未替换”的部分安装状态，不要恢复业务任务。两端启动新进程前清除 `LD_PRELOAD`，确认 `libhcomm.so` 已直接链接 `libibverbs`，不再用预加载库掩盖缺失依赖：
+
+```bash
+unset LD_PRELOAD
+HCOMM_LIB="${ASCEND_HOME_PATH}/lib64/libhcomm.so"  # 按实际安装路径确认该文件存在
+ldd "${HCOMM_LIB}"
+readelf -d "${HCOMM_LIB}" | grep -E 'NEEDED.*libibverbs'
+```
+
+`readelf` 应显示 `libibverbs` 的 `NEEDED` 项，`ldd` 不应出现 `not found`。安装完成后两端停止旧进程再启动全新进程，不复用旧监听或旧的容器内动态库。
 
 自定义包卸载：
 
@@ -88,7 +99,7 @@ HIXL_DEMO_CONFIRM_INSTALL=YES bash scripts/install.sh --apply --rollback
 
 - `--local-ip` / `--peer-ip`：两端普通 Host 的管理 IP，用于 HIXL 控制和 demo 的 TCP 控制面；两端必须互通。
 - `--nic-ip`：一体机填写 **Host RoCE IP**；A2/A3 填写 **Device RoCE IP**。
-- 防火墙允许两端 HIXL TCP 端口 `29000`；一体机还监听 demo TCP `29100`。端口均可通过参数修改。Hybrid RoCE 的建链 socket 默认使用 `60001`，Host client 从 server 响应继承该端口，Device server 端口为 0 时也使用相同默认值；不要为 Device client 另加监听。
+- 防火墙允许两端 HIXL TCP 端口 `29000`；一体机还监听 demo TCP `29100`。端口均可通过参数修改。Hybrid RoCE 的建链 socket 在配置端口为 0 时，Device server 与 Host client 分别选择 `60001`，并据此生成相同的 `channelName`，不是 Host client 从 server 响应继承；显式端口保持用户配置，不要为 Device client 另加监听。
 - 先启动 appliance（监听 TCP 控制连接），再启动 server。两端都会调用 HIXL `connect()`，默认双向四阶段传输才是验收路径，单方向定位不能替代。
 
 示例地址：一体机管理 IP `192.0.2.10`、Host RoCE IP `10.0.0.10`；A2/A3 管理 IP `192.0.2.20`、Device RoCE IP `10.0.1.20`。
@@ -128,13 +139,13 @@ bash scripts/run_demo.sh \
 engine = hixl.Hixl()
 engine.initialize("本机管理IP:29000", options)
 ret, handle = engine.register_mem(
-    hixl.MemDesc(addr=tensor.data_ptr(), len=tensor.numel()),
+    hixl.MemDesc(addr=tensor.data_ptr(), len=tensor.nbytes),
     hixl.MemType.MEM_DEVICE)
 ret = engine.connect("对端管理IP:29000", timeout_in_millis=120000)
 
 desc = hixl.TransferOpDesc(
     local_addr=tensor.data_ptr(), remote_addr=peer_hbm_address,
-    len=tensor.numel())
+    len=tensor.nbytes)
 ret = engine.transfer_sync(
     "对端管理IP:29000", hixl.TransferOp.WRITE,  # 或 READ
     [desc], timeout_in_millis=120000)
@@ -142,7 +153,7 @@ ret = engine.transfer_sync(
 
 `options` 使用 `LocalCommRes version="1.3"`、相同的 `net_instance_id`，一体机声明 `roce:host`，A2/A3 声明 `roce:device`；通过 `roce_config.enable_host_device_hybrid=true` 显式开启跨 placement 匹配。原生匹配优先，开关默认关闭。demo 关闭 BufferPool 和 AutoConnect，保留 Tensor 引用直到 MR 注销，并依次调用 `disconnect()`、`deregister_mem()`、`finalize()`。
 
-Tensor 的 HBM 地址通过 TCP 控制面交换；不要在程序中硬编码对端地址。READ/WRITE 都是发起端本地地址与对端 HBM 地址之间的直接操作。
+Tensor 的 HBM 地址通过 TCP 控制面交换；不要在程序中硬编码对端地址。READ/WRITE 都是发起端本地地址与对端 HBM 地址之间的直接操作。`len` 的单位是字节；示例使用 `tensor.nbytes`。实际 demo 创建 `torch.uint8` Tensor，因此 `peer.py` 中的 `numel()` 才与字节数相等，复制到其他 dtype 时必须改为 `nbytes`。
 
 ## 6. 联调判定与日志
 
@@ -158,9 +169,15 @@ bash scripts/collect_logs.sh
 本轮按以下顺序检查，不要跳过后续阶段：
 
 1. 两端 HBM payload 注册成功，并且双向 `MemImport` 均成功；193 字节 legacy 描述符不得再触发 `std::bad_alloc`，Host DTO 不得再产生非法 `RmaMemType`。
-2. 两端都有独立 8 字节 completion。Host 保留完整 32768 字节 flag MR，只在 wire 中发布首 8 字节；Host 的三个通知区分别使用独立 verbs MR，不走 `HrtRaMrReg`。
-3. Hybrid v3 body 为 201 字节，两端 QP/Channel 进入 Ready，双向建链端口和 `channelName` 一致。
+2. 两端都有独立 8 字节 completion。Host 保留完整 32768 字节 flag MR，只在 wire 中发布首 8 字节；Host 的三个通知区分别使用独立 verbs MR，不走 `HrtRaMrReg`。Device 没有 `dataNotify` / `notifySrc` 时分别回退到 8 字节 completion MR，不再因空指针提前失败；这只是控制面兼容处理，通知和实际传输语义仍须实机验证。
+3. Hybrid v3 body 为 201 字节，Host 控制面交换完成，两端 QP/Channel 进入 Ready，双向建链端口和 `channelName` 一致。
 4. 默认四阶段均输出 `RESULT` 和 `PASS full HBM verification`。任何阶段失败都要保留两端完整日志和第一条新错误。
+
+本轮 Host 日志包含 `[HybridHost][stage=...]`。保留两端最后一条该阶段日志及紧随其后的第一条新错误：
+
+- 最后停在 `IbvRegMr`：核对日志中的 PD、size、MR 和 `errno`，结合第一条 ERROR 判断是 Host 堆内存注册失败/阻塞，还是已经进入后续等待；不要预设本轮修复了 Host 阻塞。
+- 最后停在 `SendHeader`、`RecvHeader`、`SendBody` 或 `RecvBody`：对照对端相应的发送/接收阶段，检查控制面报文长度、解析结果和第一条错误。本轮新增日志用于定位，不代表控制面已经完成。
+- 只有两端控制面交换均完成、日志进入 QP Ready 等待后，才继续排查 RoCE 的 GID、MTU、PFC/ECN 和路由；MR 导入或 QP Ready 本身不代表 HBM 数据传输成功。
 
 按以下顺序定位：
 
@@ -176,6 +193,6 @@ bash scripts/collect_logs.sh
 
 若仍出现 `bad_function_call`，在**新进程启动前**用 gdb 设置 `catch throw`，异常停下后执行 `thread apply all bt full`，并提供两端第一条新错误及完整日志。不要靠增加延迟、忽略 bind、缩小已注册 MR 或吞异常继续试错。
 
-本实现仍需实机验证 Host 直接注册/解注册 verbs MR 的驱动语义、Device AICPU 对独立 HBM completion 的 READ，以及 HBM DMA 映射。不能用本机 Python 测试或编译结果替代这些验证。
+本实现仍需实机验证 Host 直接注册/解注册 verbs MR 的驱动语义、Device 空 notify 回退到 completion MR 后的通知语义、AICPU 对独立 HBM completion 的 READ，以及 HBM DMA 映射。不能用本机 Python 测试或编译结果替代这些验证。
 
 通过本 demo 后，还应回归原生 Host/Host、Device/Device、异常断链和多次初始化/释放，并做长时间及大 Tensor 压力测试。生产化还需另行评估多 MR、多 QP、版本协商、监控和安全隔离。

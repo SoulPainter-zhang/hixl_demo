@@ -74,6 +74,31 @@ class ScriptTest(unittest.TestCase):
         result = subprocess.check_output([BASH, "-c", ";".join(command)], text=True, env=env)
         self.assertEqual(result, "9.2.2")
 
+    def test_hixl_package_version_rejects_mismatch_and_usage_output(self):
+        bootstrap = (ROOT / "scripts" / "bootstrap.sh").read_text(encoding="utf-8")
+        match = re.search(r"^check_hixl_package_version\(\) \{\n.*?^\}", bootstrap, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match)
+        cases = [
+            ("crlf_version", "printf '9.2.1\\r\\n'", 0, ""),
+            ("mismatch", "printf '9.2.0\\n'", 1, "version mismatch"),
+            ("usage", "printf 'usage: fake\\n--install-path=<path>\\n'", 1, "version mismatch"),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp) / "fake.run"
+            for name, output, returncode, error in cases:
+                with self.subTest(name=name):
+                    package.write_text("#!/usr/bin/env bash\n" + output + "\n", encoding="utf-8")
+                    script = (
+                        "set -euo pipefail\n"
+                        "HIXL_PACKAGE_VERSION=9.2.1\n"
+                        f"{match.group()}\n"
+                        'check_hixl_package_version "$1"\n'
+                    )
+                    result = subprocess.run(
+                        [BASH, "-c", script, "test", shell_path(package)], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, returncode, result.stdout + result.stderr)
+                    self.assertIn(error, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
