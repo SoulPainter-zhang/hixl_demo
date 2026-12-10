@@ -17,11 +17,11 @@
 ## 1. 仓库与版本
 
 - [hixl](https://github.com/SoulPainter-zhang/hixl)，分支 `feature/host-device-hybrid-v1`：可选的 HOST/DEVICE RoCE endpoint 匹配、Device→Host 本地 8 字节 HBM 完成标志，以及 Host client 与 Device server 的默认端口对齐。
-- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、28 字节 Host DTO 固定区、异常边界、双 MR 协商、独立 verbs 通知 MR、空 Device notify 回退、直接链接 `libibverbs`、完整离线依赖准备，以及 Host/Device 控制面和 QP 分阶段日志；用于 910B Host CPU RoCE 与 A2/A3 Device RoCE 联调。
+- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、28 字节 Host DTO 固定区、异常边界、双 MR 协商、独立 verbs 通知 MR、空 Device notify 回退、直接链接 `libibverbs`、完整离线依赖准备，以及 Host/Device 控制面、QP 分阶段日志和空 RA 函数防护；用于 910B Host CPU RoCE 与 A2/A3 Device RoCE 联调。
 - [hixl_demo](https://github.com/SoulPainter-zhang/hixl_demo)：固定版本构建、安装、Python 双机 demo、日志采集。
 - **HCCL 不改、不重编**；通过既有运行时接口使用替换后的 HCOMM。
 
-`versions.env` 固定本次 HIXL/HCOMM 的完整 commit。两端必须使用相同的定制代码、CANN 基线和 C/C++ ABI。Hybrid v3 使用四块 48 字节定长内存描述符，body 固定为 201 字节，不再依赖 Host/Device 原生 `MemMsg` 的大小或 padding；Host DTO 固定区为 28 字节，包含两个 8 字节字符串长度字段，v2/v3 不能混跑。Host 导入 Device 的 64 位 legacy RDMA blob 时读取 `devAddr/lkey`；Device 导入 Host DTO 时先校验完整长度，再转成 Device 侧既有 33 字节 RDMA blob，Device 原生导出格式不变。打印或保存的 commit 只标识预期源码，不能证明当前安装的动态库就是由它构建的。
+`versions.env` 固定本次 HIXL/HCOMM 的完整 commit。两端必须使用相同的定制代码、CANN 基线和 C/C++ ABI。Hybrid v3 使用四块 48 字节定长内存描述符，body 固定为 205 字节（`4 + 4*48 + 1 + 2*4`），不再依赖 Host/Device 原生 `MemMsg` 的大小或 padding；Host DTO 固定区为 28 字节，包含两个 8 字节字符串长度字段，v2/v3 不能混跑。Host 导入 Device 的 64 位 legacy RDMA blob 时读取 `devAddr/lkey`；Device 导入 Host DTO 时先校验完整长度，再转成 Device 侧既有 33 字节 RDMA blob，Device 原生导出格式不变。打印或保存的 commit 只标识预期源码，不能证明当前安装的动态库就是由它构建的。
 
 demo 默认设置 `HIXL_PACKAGE_VERSION=9.2.1`，匹配本次 CANN 9.2.1 联调基线；使用其他匹配源码的 CANN 基线时，构建前执行 `export HIXL_PACKAGE_VERSION=<实际版本>`。该变量只控制安装包版本元数据，不能消除源码或 ABI 不匹配。
 
@@ -181,14 +181,15 @@ bash scripts/collect_logs.sh
 
 1. 两端 HBM payload 注册成功，并且双向 `MemImport` 均成功；193 字节 legacy 描述符不得再触发 `std::bad_alloc`，Host DTO 不得再产生非法 `RmaMemType`。
 2. 两端都有独立 8 字节 completion。Host 保留完整 32768 字节 flag MR，只在 wire 中发布首 8 字节；Host 的三个通知区分别使用独立 verbs MR，不走 `HrtRaMrReg`。Device 没有 `dataNotify` / `notifySrc` 时分别回退到 8 字节 completion MR，不再因空指针提前失败；这只是控制面兼容处理，通知和实际传输语义仍须实机验证。
-3. Hybrid v3 body 为 201 字节，Host 控制面交换完成，两端 QP/Channel 进入 Ready，双向建链端口和 `channelName` 一致。
+3. Hybrid v3 body 为 205 字节，Host 控制面交换完成，两端 QP/Channel 进入 Ready，双向建链端口和 `channelName` 一致。
 4. 默认四阶段均输出 `RESULT` 和 `PASS full HBM verification`。任何阶段失败都要保留两端完整日志和第一条新错误。
 
 本轮 Host 日志包含 `[HybridHost][stage=...]`，Device 日志包含 `[HybridDevice][stage=...]`。新增 `[QpConnectAsync]` 和 `[HybridQp]` 日志用于细分 QP 建链。请保留两端同一时间段的完整日志，不要只截取最后一个报错：
 
 - 最后停在 `IbvRegMr`：核对日志中的 PD、size、MR 和 `errno`，结合第一条 ERROR 判断是 Host 堆内存注册失败/阻塞，还是已经进入后续等待；不要预设本轮修复了 Host 阻塞。
 - 最后停在 `SendHeader`、`RecvHeader`、`SendBody` 或 `RecvBody`：对照对端相应的发送/接收阶段，检查控制面报文长度、解析结果和第一条错误。这些日志用于定位，不代表控制面已经完成。
-- 只有 `Enter`、没有 `DriverReturn`：阻塞发生在 `dlRaQpConnectAsync` 的 RA/RS/驱动调用内部，用户态重试循环尚未执行。请提供该日志、驱动日志和线程栈；不要继续修改超时或靠 `LD_PRELOAD` 绕过。
+- `MissingSymbol` 或 `MissingQpStatusSymbol`：当前进程所需的 `RaQpConnectAsync` / `RaGetQpStatus` 函数对象为空，已返回网络错误而不是抛出 `bad_function_call`。回看第一条 `DlRaFunctionInit` / dlsym 错误，记录实际加载的 `libra.so`、CANN/驱动版本，并检查该动态库是否导出相应符号；此时不能把问题归因于 QP 路由。
+- 有 `DriverCall`、没有 `DriverReturn`：本次 `RaQpConnectAsync` 尚未返回，才应继续检查 RA/RS/驱动内部，保留该日志、驱动日志和线程栈。只有 `Enter` 而没有 `DriverCall` 时，还需检查是否在驱动调用前取消，以及实际加载的库是否为本轮新构建；不要修改超时或用 `LD_PRELOAD` 绕过。
 - 已有 `DriverReturn`：记录 `ret` 和 `retryCount`。非 `SOCK_EAGAIN` 错误会立即返回；持续 `SOCK_EAGAIN` 才进入重试。`Complete` 表示驱动调用已返回成功，不等价于 QP 状态已 Ready。
 - 持续出现 `[stage=QpStatus] pending` 或最终 `timeout`：提供 `raRet`、`qpStatus`、`qpHandle`、`fdHandle` 和 index，检查 GID、MTU、路由、PFC/ECN 及驱动状态。不得据此猜测 HBM MR 已成功读写。
 - 两端 QP Ready 后，旧版 Host 还会发送并等待一个旧协议的同步字节，而 Device Hybrid 没有对应收发，存在确定的不对称。本版本在 Host 的 Hybrid 路径跳过该旧握手，保留原生 Host/Host 路径不变；Device 的 header/body 仍保留。此项仍需实机回归，不能当成 QP 驱动问题已修复。
@@ -205,7 +206,7 @@ bash scripts/collect_logs.sh
 | 传输超时、完成通知或校验失败 | 检查 8 字节 completion READ、TransferPool notify 地址、同 stream 任务顺序和 CQ 错误。 |
 | 小尺寸成功、大 Tensor 失败 | 检查 Host `maxMsgSize_` 与 Device `RDMA_SEND_MAX_SIZE` 分片、MR 边界和超时。 |
 
-若仍出现 `bad_function_call`，在**新进程启动前**用 gdb 设置 `catch throw`，异常停下后执行 `thread apply all bt full`，并提供两端第一条新错误及完整日志。不要靠增加延迟、忽略 bind、缩小已注册 MR 或吞异常继续试错。
+本轮在 `HrtRaQpConnectAsync`、非阻塞 connect 和 QP 状态查询入口检查了空 RA 函数对象，阻塞 connect 的空 `needStop` 表示不取消，并增加了对应 UT。若新库仍出现 `bad_function_call`，先检查是否有 `MissingSymbol` / `MissingQpStatusSymbol`；再在**新进程启动前**用 gdb 设置 `catch throw`，异常停下后执行 `thread apply all bt full`，并提供两端第一条新错误及完整日志。不要靠增加延迟、忽略 bind、缩小已注册 MR 或吞异常继续试错。
 
 本实现仍需实机验证 Host 直接注册/解注册 verbs MR 的驱动语义、Device 空 notify 回退到 completion MR 后的通知语义、AICPU 对独立 HBM completion 的 READ，以及 HBM DMA 映射。不能用本机 Python 测试或编译结果替代这些验证。
 
