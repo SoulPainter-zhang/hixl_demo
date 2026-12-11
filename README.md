@@ -17,7 +17,7 @@
 ## 1. 仓库与版本
 
 - [hixl](https://github.com/SoulPainter-zhang/hixl)，分支 `feature/host-device-hybrid-v1`：可选的 HOST/DEVICE RoCE endpoint 匹配、Device→Host 本地 8 字节 HBM 完成标志，以及 Host client 与 Device server 的默认端口对齐。
-- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、28 字节 Host DTO 固定区、异常边界、双 MR 协商、独立 verbs 通知 MR、空 Device notify 回退、直接链接 `libibverbs`、完整离线依赖准备，以及 Host/Device 控制面、QP 分阶段日志和空 RA 函数防护；用于 910B Host CPU RoCE 与 A2/A3 Device RoCE 联调。
+- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、28 字节 Host DTO 固定区、异常边界、双 MR 协商、独立 verbs 通知 MR、空 Device notify 回退、直接链接 `libibverbs`、完整离线依赖准备、AArch64 聚合 UT 大代码模型构建，以及 Host/Device 控制面、QP 分阶段日志和空 RA 函数防护；用于 910B Host CPU RoCE 与 A2/A3 Device RoCE 联调。
 - [hixl_demo](https://github.com/SoulPainter-zhang/hixl_demo)：固定版本构建、安装、Python 双机 demo、日志采集。
 - **HCCL 不改、不重编**；通过既有运行时接口使用替换后的 HCOMM。
 
@@ -76,6 +76,8 @@ src/hixl/build_out/cann-hixl_<version>_linux-<arch>.run
 ```
 
 `--with-tests` 先编译 HCOMM UT/ST，再运行 HIXL C++ UT，最后生成安装包；任一阶段失败都不要安装。是否覆盖全部相关路径以项目实际测试清单为准。没有真实设备时应至少完成这一阶段，它仍不能替代双机联调。只有明确不需要本轮编译验证时，才可省略 `--with-tests` 执行 `bash scripts/bootstrap.sh`。
+
+AArch64 的 `hccl_v2_utest` 将大量 UT 和产品对象聚合进一个可执行文件。本版仅为该 UT 主目标及其专用 gtest/mockcpp 静态库启用 `-mcmodel=large`，用于解决 `R_AARCH64_CALL26 relocation truncated to fit`；UT 静态库使用独立的 `*_ut_aarch64_large` 缓存，不读取旧的小代码模型构建，也不改变产品库编译参数。实际链接是否通过仍以本机 `bootstrap.sh --with-tests` 为准。
 
 生成安装包后，`bootstrap.sh` 会执行 `bash <cann-hixl包> --version`，输出必须严格等于 `HIXL_PACKAGE_VERSION`（默认 `9.2.1`）。版本不匹配或输出多行 usage 时，脚本直接失败，禁止安装；不要通过修改安装元数据绕过 CANN 版本或 ABI 不匹配。
 
