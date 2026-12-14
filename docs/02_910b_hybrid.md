@@ -31,7 +31,14 @@ payload 路径不增加 D2H/H2D。`torch.npu` 只负责在各自 HBM 上填充�
 
 因此本仓提供的是可上机判定的实验实现，不是已完成的硬件兼容性认证。若设备不支持 Host NIC 直接注册 HBM，需要网卡/NPU 驱动或固件支持，不能声称仅靠用户态软件就能绕过。
 
-## 预计开发周期（有真实双机环境后）
+## 当前实现与验收边界
+
+- Hybrid 报文仍固定为 205 字节，使用四个 48 字节内存描述符。A2/A3 Device 在建链时必须通过真实 `notifyPool` 创建并交换 `dataNotify_`；completion MR 不再充当该通知资源。910B builtin READ/WRITE 直接委托给 Channel，由实际实现决定是否支持，不再被 950/960 型号门槛提前拒绝。
+- RA 初始化逐个打印缺失符号与 `dlerror()`，同时记录实际 `libra.so` 路径。若初始化失败，以第一条符号错误为准，不在 adapter 中再次动态加载作为兜底。
+- AArch64 large UT 及专用 gtest/mockcpp 使用 `-mcmodel=large -fno-PIC -fno-PIE`，可执行文件链接 `-no-pie`；共享库继续由 CMake 管理 PIC，普通产品构建保留 `-fPIC`。UT 接口链接 `ibverbs`，ST 复用根目录 gtest 配置。
+- READ 由对端填值、发起端清零，WRITE 反之；demo 校验前显式 `torch.npu.synchronize()`，不使用固定 sleep。当前 flag READ 仍是常量读取，不足以单独证明对端 HBM 可见性，需无 sleep 实机复验。
+- 黄区临时容器补丁曾通过 8 MiB 四阶段，但包含固定等待和 UT 过滤。本固定版本仍须通过 fresh UT/ST 门禁及四阶段全量校验后才能宣称通过；`WithUb` 的堆破坏需以 ASAN 首个错误栈继续定位，禁止过滤。
+
 
 | 工作 | 预计人日 |
 | --- | ---: |

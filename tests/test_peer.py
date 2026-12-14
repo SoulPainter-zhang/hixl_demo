@@ -141,7 +141,13 @@ class PeerTest(unittest.TestCase):
                         "torch": torch, "torch_npu": types.ModuleType("torch_npu"), "hixl": hixl}):
                     with mock.patch.object(peer, "open_control", return_value=local), \
                             mock.patch.object(peer, "verify_tensor") as verify:
+                        verified_values = []
+                        verify.side_effect = lambda torch, tensor, value, phase: verified_values.append(tensor.value)
                         peer.run(args)
+                    expected_values = [value if operation == "WRITE" and role == initiator or
+                                       operation == "READ" and role != initiator else 0
+                                       for initiator, operation, value in PHASES]
+                    self.assertEqual(verified_values, expected_values)
                     self.assertEqual(verify.call_count, 4)
                 thread.join(timeout=2)
                 self.assertFalse(thread.is_alive())
@@ -151,6 +157,16 @@ class PeerTest(unittest.TestCase):
                 self.assertEqual([(item[1], item[4]) for item in engine.transfers],
                                  [(operation, 4096) for operation in expected_operations])
                 self.assertTrue(all(item[2:] == (0x1000, 0x4000, 4096) for item in engine.transfers))
+
+    def test_verify_tensor_synchronizes_before_reading_hbm(self):
+        npu = types.SimpleNamespace(synchronize=mock.Mock())
+        torch = types.SimpleNamespace(npu=npu, all=mock.Mock(return_value=FakeScalar(True)))
+        parent = mock.Mock()
+        parent.attach_mock(npu.synchronize, "synchronize")
+        parent.attach_mock(torch.all, "all")
+        tensor = FakeTensor(4096)
+        peer.verify_tensor(torch, tensor, 0x11, "appliance_write")
+        self.assertEqual(parent.mock_calls, [mock.call.synchronize(), mock.call.all(tensor == 0x11)])
 
     def test_initialization_and_registration_failures_still_finalize(self):
         for stage in ("initialize", "register"):

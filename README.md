@@ -12,12 +12,12 @@
 
 目标是不为 Tensor 增加 D2H/H2D 中转，由两端分别发起 READ 和 WRITE。TCP 仅交换 HBM 地址、阶段屏障和结果，不传 payload。当前每端、每连接限制为一个连续 HBM Tensor MR、一个 QP，大 Tensor 复用现有分片逻辑。
 
-**这是可供上机联调的实验草案，不是生产可用实现，也未在 NPU/RoCE 实机上跑通。** 用户态 HIXL/HCOMM 无法补齐驱动缺失的 IOMMU、ATS/PASID 或 HBM 映射能力。MR 注册、TCP 建链或 QP 建链成功，都不能单独证明 RDMA 已能读写 HBM。HCOMM 的修改含既有 A2/A3 代码路径上的实验兼容补丁，不是适合直接上游合入的通用实现。
+**这是可供上机联调的实验实现，不是生产可用实现。** 黄区曾在容器内以临时补丁完成 130↔15 的 8 MiB 四阶段全量校验，但该结果包含固定等待及 UT 过滤，不能视为本仓当前固定版本已经通过。当前版本已固化已确认的代码修复，READ 初始化和显式 NPU 同步不再需要固定 `sleep(1)`；仍需从全新目录完成 UT/ST 构建门禁和双机无等待复验。用户态 HIXL/HCOMM 无法补齐驱动缺失的 IOMMU、ATS/PASID 或 HBM 映射能力。MR 注册、TCP 建链或 QP 建链成功，都不能单独证明 RDMA 已能读写 HBM。HCOMM 的修改含既有 A2/A3 代码路径上的实验兼容补丁，不是适合直接上游合入的通用实现。
 
 ## 1. 仓库与版本
 
 - [hixl](https://github.com/SoulPainter-zhang/hixl)，分支 `feature/host-device-hybrid-v1`：可选的 HOST/DEVICE RoCE endpoint 匹配、Device→Host 本地 8 字节 HBM 完成标志，以及 Host client 与 Device server 的默认端口对齐。
-- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、28 字节 Host DTO 固定区、异常边界、双 MR 协商、独立 verbs 通知 MR、空 Device notify 回退、直接链接 `libibverbs`、完整离线依赖准备、AArch64 聚合 UT 大代码模型构建，以及 Host/Device 控制面、QP 分阶段日志和空 RA 函数防护；用于 910B Host CPU RoCE 与 A2/A3 Device RoCE 联调。
+- [hcomm](https://github.com/SoulPainter-zhang/hcomm)，同名分支：Host/Device 描述符双向转换、28 字节 Host DTO 固定区、异常边界、双 MR 协商、真实 Device notify 创建与交换、910B builtin READ/WRITE 能力委派、直接链接 `libibverbs`、完整离线依赖准备、AArch64 聚合 UT 构建，以及 Host/Device 控制面、QP 分阶段日志和空 RA 函数防护；用于 910B Host CPU RoCE 与 A2/A3 Device RoCE 联调。
 - [hixl_demo](https://github.com/SoulPainter-zhang/hixl_demo)：固定版本构建、安装、Python 双机 demo、日志采集。
 - **HCCL 不改、不重编**；通过既有运行时接口使用替换后的 HCOMM。
 
@@ -50,7 +50,7 @@ bash scripts/preflight.sh
 bash scripts/bootstrap.sh --with-tests
 ```
 
-脚本会按 `versions.env` 拉取源码，并在任何构建前准备产品、UT 和 ST 共用的 HCOMM 完整依赖缓存。mockcpp Python 3 补丁已入 HCOMM 仓，不再使用 0 字节占位文件；json、hcomm-utils、CANN cmake 及 UT/ST 依赖都按固定版本和 SHA256 校验。默认缓存目录是 `src/hcomm/third_party`，可用 `HCOMM_3RD_PARTY_PATH` 改为独立目录复用。首次准备依赖需要下载和校验多个包，请留足磁盘和时间。
+脚本会按 `versions.env` 拉取源码，并在任何构建前准备产品、UT 和 ST 共用的 HCOMM 完整依赖缓存。mockcpp Python 3 补丁及 large UT 的 no-PIC 补丁已入 HCOMM 仓，不再使用 0 字节占位文件；json、hcomm-utils、CANN cmake 及 UT/ST 依赖都按固定版本和 SHA256 校验。默认缓存目录是 `src/hcomm/third_party`，可用 `HCOMM_3RD_PARTY_PATH` 改为独立目录复用。首次准备依赖需要下载和校验多个包，请留足磁盘和时间。需要代理时通过环境提供 `http_proxy` / `https_proxy`（以及对应的 `no_proxy`），仓库不写死内部代理地址。
 
 离线机器不能直接复用其他 CPU 架构的缓存。在相同 `x86_64` 或 `aarch64` 架构的联网机器上执行：
 
@@ -77,7 +77,7 @@ src/hixl/build_out/cann-hixl_<version>_linux-<arch>.run
 
 `--with-tests` 先编译 HCOMM UT/ST，再运行 HIXL C++ UT，最后生成安装包；任一阶段失败都不要安装。是否覆盖全部相关路径以项目实际测试清单为准。没有真实设备时应至少完成这一阶段，它仍不能替代双机联调。只有明确不需要本轮编译验证时，才可省略 `--with-tests` 执行 `bash scripts/bootstrap.sh`。
 
-AArch64 的 `hccl_v2_utest` 将大量 UT 和产品对象聚合进一个可执行文件。本版仅为该 UT 主目标及其专用 gtest/mockcpp 静态库启用 `-mcmodel=large`，用于解决 `R_AARCH64_CALL26 relocation truncated to fit`；UT 静态库使用独立的 `*_ut_aarch64_large` 缓存，不读取旧的小代码模型构建，也不改变产品库编译参数。实际链接是否通过仍以本机 `bootstrap.sh --with-tests` 为准。
+AArch64 的 `hccl_v2_utest` 将大量 UT 和产品对象聚合进一个可执行文件。本版仅为该 UT 主目标及其专用 gtest/mockcpp 静态库启用 `-mcmodel=large`，用于解决 `R_AARCH64_CALL26 relocation truncated to fit`。GCC 11/AArch64 不允许 large model 与 PIC 混用，因此 UT 目标及专用静态库显式使用 `-fno-PIC/-fno-PIE`，主可执行文件链接使用 `-no-pie`；共享库仍由 CMake 自动管理 PIC，普通产品构建保留原有 `-fPIC`。mockcpp 源码中的 `-fPIC` 通过已入仓、按 CRLF 应用的 patch 替换。UT 静态库使用独立的 `*_ut_aarch64_large` 缓存，不读取旧的小代码模型构建，也不改变产品库编译参数。ST 直接复用源码根目录的 gtest 配置，不再重复定义另一套 target。UT 链接接口直接依赖 `ibverbs`。实际链接是否通过仍以本机 `bootstrap.sh --with-tests` 为准。
 
 生成安装包后，`bootstrap.sh` 会执行 `bash <cann-hixl包> --version`，输出必须严格等于 `HIXL_PACKAGE_VERSION`（默认 `9.2.1`）。版本不匹配或输出多行 usage 时，脚本直接失败，禁止安装；不要通过修改安装元数据绕过 CANN 版本或 ABI 不匹配。
 
@@ -142,7 +142,7 @@ bash scripts/run_demo.sh \
 3. A2/A3 WRITE：A2/A3 HBM -> 一体机 HBM。
 4. A2/A3 READ：一体机 HBM -> A2/A3 HBM。
 
-每个阶段都在目的端 NPU 上全量校验所有字节。`effective_gbps` 是本次同步操作的有效吞吐，不是纯网卡带宽基准。默认操作超时为 120 秒、控制面超时为 300 秒，可用 `--timeout-ms` 和 `--control-timeout-s` 调整。
+每个阶段都在目的端 NPU 上全量校验所有字节。WRITE 由发起端填值、对端清零；READ 由对端填值、发起端清零，校验对象始终是接收端。每次比较前显式执行 `torch.npu.synchronize()`，不使用固定等待掩盖可见性问题。`effective_gbps` 是本次同步操作的有效吞吐，不是纯网卡带宽基准。默认操作超时为 120 秒、控制面超时为 300 秒，可用 `--timeout-ms` 和 `--control-timeout-s` 调整。
 
 ## 5. Python 调用关系
 
@@ -182,7 +182,7 @@ bash scripts/collect_logs.sh
 本轮按以下顺序检查，不要跳过后续阶段：
 
 1. 两端 HBM payload 注册成功，并且双向 `MemImport` 均成功；193 字节 legacy 描述符不得再触发 `std::bad_alloc`，Host DTO 不得再产生非法 `RmaMemType`。
-2. 两端都有独立 8 字节 completion。Host 保留完整 32768 字节 flag MR，只在 wire 中发布首 8 字节；Host 的三个通知区分别使用独立 verbs MR，不走 `HrtRaMrReg`。Device 没有 `dataNotify` / `notifySrc` 时分别回退到 8 字节 completion MR，不再因空指针提前失败；这只是控制面兼容处理，通知和实际传输语义仍须实机验证。
+2. 两端都有独立 8 字节 completion。Host 保留完整 32768 字节 flag MR，只在 wire 中发布首 8 字节；Host 的三个通知区分别使用独立 verbs MR，不走 `HrtRaMrReg`。Device 在构造 Hybrid 交换报文前通过真实 `notifyPool` 创建 `dataNotify_`，并交换其地址、长度和 notifyId；不再用空指针或 completion MR 替代 Device data notify。
 3. Hybrid v3 body 为 205 字节，Host 控制面交换完成，两端 QP/Channel 进入 Ready，双向建链端口和 `channelName` 一致。
 4. 默认四阶段均输出 `RESULT` 和 `PASS full HBM verification`。任何阶段失败都要保留两端完整日志和第一条新错误。
 
@@ -190,7 +190,7 @@ bash scripts/collect_logs.sh
 
 - 最后停在 `IbvRegMr`：核对日志中的 PD、size、MR 和 `errno`，结合第一条 ERROR 判断是 Host 堆内存注册失败/阻塞，还是已经进入后续等待；不要预设本轮修复了 Host 阻塞。
 - 最后停在 `SendHeader`、`RecvHeader`、`SendBody` 或 `RecvBody`：对照对端相应的发送/接收阶段，检查控制面报文长度、解析结果和第一条错误。这些日志用于定位，不代表控制面已经完成。
-- `MissingSymbol` 或 `MissingQpStatusSymbol`：当前进程所需的 `RaQpConnectAsync` / `RaGetQpStatus` 函数对象为空，已返回网络错误而不是抛出 `bad_function_call`。回看第一条 `DlRaFunctionInit` / dlsym 错误，记录实际加载的 `libra.so`、CANN/驱动版本，并检查该动态库是否导出相应符号；此时不能把问题归因于 QP 路由。
+- `MissingSymbol` 或 `MissingQpStatusSymbol`：当前进程所需的 `RaQpConnectAsync` / `RaGetQpStatus` 函数对象为空，已返回网络错误而不是抛出 `bad_function_call`。本版在 `DlRaFunctionRdmaInit` / `DlRaFunctionSocketInit` 的每次符号解析处记录失败符号及 `dlerror()`，并记录实际加载的 `libra.so` 路径。请回看**第一条** `resolve symbol [...] failed` 日志，不能假定第一个失败点就是 QP 符号，也不应在 adapter 中再次 `dlopen/dlsym` 绕过初始化。
 - 有 `DriverCall`、没有 `DriverReturn`：本次 `RaQpConnectAsync` 尚未返回，才应继续检查 RA/RS/驱动内部，保留该日志、驱动日志和线程栈。只有 `Enter` 而没有 `DriverCall` 时，还需检查是否在驱动调用前取消，以及实际加载的库是否为本轮新构建；不要修改超时或用 `LD_PRELOAD` 绕过。
 - 已有 `DriverReturn`：记录 `ret` 和 `retryCount`。非 `SOCK_EAGAIN` 错误会立即返回；持续 `SOCK_EAGAIN` 才进入重试。`Complete` 表示驱动调用已返回成功，不等价于 QP 状态已 Ready。
 - 持续出现 `[stage=QpStatus] pending` 或最终 `timeout`：提供 `raRet`、`qpStatus`、`qpHandle`、`fdHandle` 和 index，检查 GID、MTU、路由、PFC/ECN 及驱动状态。不得据此猜测 HBM MR 已成功读写。
@@ -210,6 +210,10 @@ bash scripts/collect_logs.sh
 
 本轮在 `HrtRaQpConnectAsync`、非阻塞 connect 和 QP 状态查询入口检查了空 RA 函数对象，阻塞 connect 的空 `needStop` 表示不取消，并增加了对应 UT。若新库仍出现 `bad_function_call`，先检查是否有 `MissingSymbol` / `MissingQpStatusSymbol`；再在**新进程启动前**用 gdb 设置 `catch throw`，异常停下后执行 `thread apply all bt full`，并提供两端第一条新错误及完整日志。不要靠增加延迟、忽略 bind、缩小已注册 MR 或吞异常继续试错。
 
-本实现仍需实机验证 Host 直接注册/解注册 verbs MR 的驱动语义、Device 空 notify 回退到 completion MR 后的通知语义、AICPU 对独立 HBM completion 的 READ，以及 HBM DMA 映射。不能用本机 Python 测试或编译结果替代这些验证。
+本实现仍需实机验证 Host 直接注册/解注册 verbs MR 的驱动语义、Device 真实 `dataNotify_` 的通知语义、AICPU 对独立 HBM completion 的 READ，以及 HBM DMA 映射。不能用本机 Python 测试或编译结果替代这些验证。
+
+**远端可见性仍是显式验收项。** 现有 Hybrid Device flag 初始化值为常量 `1`，Host 在 payload/fence 后 READ 该 flag 判断完成，并不是对端 NPU 产生的数据可见性应答。黄区旧结果仅证明“同步加约 1 秒等待”可通过，尚未分离两种操作的作用。本轮必须不添加固定 `sleep`，直接做四阶段全量校验；若仍有差异，需要保留首个不一致阶段和两端 CQ/Notify 日志，再修带超时的完成协议，而不是把等待藏回 HIXL。
+
+HIXL `HccnConfTest` 已改用 fake `hccn_tool`，不依赖真实网卡。两个 `WithUb` 用例不能过滤：旧日志显示 `SetupTransferTest(true)` 阶段存在堆破坏，当前没有首个 ASAN 错误栈，尚不能宣称修复。若门禁在此失败，先单独运行 `bash tests/run_test.sh -t cpp -s hixl --asan -j8` 并保留两个用例的首个 ASAN 错误及分配/释放栈，不要设置全局 `GTEST_FILTER`。IPv6/ST 环境能力用例只能按实际环境单独说明和跳过，不能借此过滤产品回归。
 
 通过本 demo 后，还应回归原生 Host/Host、Device/Device、异常断链和多次初始化/释放，并做长时间及大 Tensor 压力测试。生产化还需另行评估多 MR、多 QP、版本协商、监控和安全隔离。

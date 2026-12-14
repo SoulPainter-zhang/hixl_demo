@@ -31,6 +31,7 @@ def validate_hello(message: dict, args, remote_engine: str) -> int:
 
 
 def verify_tensor(torch, tensor, value: int, phase: str) -> None:
+    torch.npu.synchronize()
     if bool(torch.all(tensor == value).item()):
         LOG.info("PASS full HBM verification: phase=%s value=0x%02x bytes=%d", phase, value, tensor.numel())
         return
@@ -94,9 +95,15 @@ def run(args) -> None:
             phase = f"{initiator}_{operation.lower()}"
             stage = phase
             if args.role == initiator:
-                tensor.fill_(value)
+                if operation == "WRITE":
+                    tensor.fill_(value)
+                else:
+                    tensor.zero_()
             else:
-                tensor.zero_()
+                if operation == "WRITE":
+                    tensor.zero_()
+                else:
+                    tensor.fill_(value)
             torch.npu.synchronize()
             synchronize(control, f"phase_{index}_ready")
             elapsed = None
