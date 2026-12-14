@@ -19,7 +19,7 @@ source "${ROOT}/scripts/env.sh"
 source "${ROOT}/versions.env"
 printf 'Building HCOMM=%s HIXL=%s with HIXL_PACKAGE_VERSION=%s\n' \
     "${HCOMM_COMMIT}" "${HIXL_COMMIT}" "${HIXL_PACKAGE_VERSION}"
-for tool in git cmake make gcc g++ python3 sha256sum curl patch pkg-config tar unzip getopt; do
+for tool in git cmake make gcc g++ python3 sha256sum curl patch sed pkg-config tar unzip getopt; do
     command -v "${tool}" >/dev/null || { echo "missing build tool: ${tool}" >&2; exit 2; }
 done
 for pin in "${HCOMM_COMMIT}" "${HIXL_COMMIT}"; do

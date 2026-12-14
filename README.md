@@ -77,7 +77,7 @@ src/hixl/build_out/cann-hixl_<version>_linux-<arch>.run
 
 `--with-tests` 先编译 HCOMM UT/ST，再运行 HIXL C++ UT，最后生成安装包；任一阶段失败都不要安装。是否覆盖全部相关路径以项目实际测试清单为准。没有真实设备时应至少完成这一阶段，它仍不能替代双机联调。只有明确不需要本轮编译验证时，才可省略 `--with-tests` 执行 `bash scripts/bootstrap.sh`。
 
-AArch64 的 `hccl_v2_utest` 将大量 UT 和产品对象聚合进一个可执行文件。本版仅为该 UT 主目标及其专用 gtest/mockcpp 静态库启用 `-mcmodel=large`，用于解决 `R_AARCH64_CALL26 relocation truncated to fit`。GCC 11/AArch64 不允许 large model 与 PIC 混用，因此 UT 目标及专用静态库显式使用 `-fno-PIC/-fno-PIE`，主可执行文件链接使用 `-no-pie`；共享库仍由 CMake 自动管理 PIC，普通产品构建保留原有 `-fPIC`。mockcpp 源码中的 `-fPIC` 通过已入仓、按 CRLF 应用的 patch 替换。UT 静态库使用独立的 `*_ut_aarch64_large` 缓存，不读取旧的小代码模型构建，也不改变产品库编译参数。ST 直接复用源码根目录的 gtest 配置，不再重复定义另一套 target。UT 链接接口直接依赖 `ibverbs`。实际链接是否通过仍以本机 `bootstrap.sh --with-tests` 为准。
+AArch64 的 `hccl_v2_utest` 将大量 UT 和产品对象聚合进一个可执行文件。本版仅为该 UT 主目标及其专用 gtest/mockcpp 静态库启用 `-mcmodel=large`，用于解决 `R_AARCH64_CALL26 relocation truncated to fit`。GCC 11/AArch64 不允许 large model 与 PIC 混用，因此 UT 目标及专用静态库显式使用 `-fno-PIC/-fno-PIE`，主可执行文件链接使用 `-no-pie`；共享库仍由 CMake 自动管理 PIC，普通产品构建保留原有 `-fPIC`。mockcpp 源码中的 `-fPIC` 通过已入仓的 patch 替换；应用 patch 前统一源文件换行，避免上游 tar.gz 与 Git checkout 的换行差异。UT 静态库使用独立的 `*_ut_aarch64_large` 缓存，不读取旧的小代码模型构建，也不改变产品库编译参数。ST 直接复用源码根目录的 gtest 配置，不再重复定义另一套 target。UT 链接接口直接依赖 `ibverbs`。实际链接是否通过仍以本机 `bootstrap.sh --with-tests` 为准。
 
 生成安装包后，`bootstrap.sh` 会执行 `bash <cann-hixl包> --version`，输出必须严格等于 `HIXL_PACKAGE_VERSION`（默认 `9.2.1`）。版本不匹配或输出多行 usage 时，脚本直接失败，禁止安装；不要通过修改安装元数据绕过 CANN 版本或 ABI 不匹配。
 
