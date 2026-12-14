@@ -77,7 +77,7 @@ src/hixl/build_out/cann-hixl_<version>_linux-<arch>.run
 
 `--with-tests` 先编译 HCOMM UT/ST，再运行 HIXL C++ UT，最后生成安装包；任一阶段失败都不要安装。是否覆盖全部相关路径以项目实际测试清单为准。没有真实设备时应至少完成这一阶段，它仍不能替代双机联调。只有明确不需要本轮编译验证时，才可省略 `--with-tests` 执行 `bash scripts/bootstrap.sh`。
 
-AArch64 的 `hccl_v2_utest` 将大量 UT 和产品对象聚合进一个可执行文件。本版仅为该 UT 主目标及其专用 gtest/mockcpp 静态库启用 `-mcmodel=large`，用于解决 `R_AARCH64_CALL26 relocation truncated to fit`。GCC 11/AArch64 不允许 large model 与 PIC 混用，因此 UT 目标及专用静态库显式使用 `-fno-PIC/-fno-PIE`，主可执行文件链接使用 `-no-pie`；共享库仍由 CMake 自动管理 PIC，普通产品构建保留原有 `-fPIC`。mockcpp 源码中的 `-fPIC` 通过已入仓的 patch 替换；应用 patch 前统一源文件换行，避免上游 tar.gz 与 Git checkout 的换行差异。UT 静态库使用独立的 `*_ut_aarch64_large` 缓存，不读取旧的小代码模型构建，也不改变产品库编译参数。ST 直接复用源码根目录的 gtest 配置，不再重复定义另一套 target。UT 链接接口直接依赖 `ibverbs`。实际链接是否通过仍以本机 `bootstrap.sh --with-tests` 为准。
+AArch64 的 `hccl_v2_utest` 将大量 UT 和产品对象聚合进一个可执行文件。本版仅为该 UT 主目标及其专用 gtest/mockcpp 静态库启用 `-mcmodel=large`，用于解决 `R_AARCH64_CALL26 relocation truncated to fit`。GCC 11/AArch64 不允许 large model 与 PIC 混用，因此 UT 目标及专用静态库显式使用 `-fno-PIC/-fno-PIE`，主可执行文件链接使用 `-no-pie`；共享库仍由 CMake 自动管理 PIC，不再经 `intf_llt_pub_base` 向 `hccl_llt.so` 传播 large/no-PIC 参数。mockcpp 源码中的 `-fPIC` 通过已入仓的 patch 替换；应用 patch 前统一源文件换行，避免上游 tar.gz 与 Git checkout 的换行差异。UT 静态库使用独立的 `*_ut_aarch64_large` 缓存，不读取旧的小代码模型构建，也不改变产品库编译参数。ST 直接复用源码根目录的 gtest 配置，不再重复定义另一套 target。UT 链接接口直接依赖 `ibverbs`。实际链接是否通过仍以本机 `bootstrap.sh --with-tests` 为准。
 
 生成安装包后，`bootstrap.sh` 会执行 `bash <cann-hixl包> --version`，输出必须严格等于 `HIXL_PACKAGE_VERSION`（默认 `9.2.1`）。版本不匹配或输出多行 usage 时，脚本直接失败，禁止安装；不要通过修改安装元数据绕过 CANN 版本或 ABI 不匹配。
 
@@ -214,6 +214,6 @@ bash scripts/collect_logs.sh
 
 **远端可见性仍是显式验收项。** 现有 Hybrid Device flag 初始化值为常量 `1`，Host 在 payload/fence 后 READ 该 flag 判断完成，并不是对端 NPU 产生的数据可见性应答。黄区旧结果仅证明“同步加约 1 秒等待”可通过，尚未分离两种操作的作用。本轮必须不添加固定 `sleep`，直接做四阶段全量校验；若仍有差异，需要保留首个不一致阶段和两端 CQ/Notify 日志，再修带超时的完成协议，而不是把等待藏回 HIXL。
 
-HIXL `HccnConfTest` 已改用 fake `hccn_tool`，不依赖真实网卡。两个 `WithUb` 用例不能过滤：旧日志显示 `SetupTransferTest(true)` 阶段存在堆破坏，当前没有首个 ASAN 错误栈，尚不能宣称修复。若门禁在此失败，先单独运行 `bash tests/run_test.sh -t cpp -s hixl --asan -j8` 并保留两个用例的首个 ASAN 错误及分配/释放栈，不要设置全局 `GTEST_FILTER`。IPv6/ST 环境能力用例只能按实际环境单独说明和跳过，不能借此过滤产品回归。
+HIXL `HccnConfTest` 已恢复完整 fixture，使用按进程隔离的测试配置和 fake link 查询，不依赖真实网卡。两个 `WithUb` 用例不能过滤：其堆破坏已按 ASAN 栈定位到 `hccl_stub` 全局 `g_last_channel_name` / `g_last_channel_desc` 的并发读写，当前实现给写入、重置和读取加锁，并为每个调用线程返回独立的 `channelName` 副本；`HcommChannelCreate` 的并发读取回归已加入。仍需在设备上通过 `--asan -j8` 复验，不能设置全局 `GTEST_FILTER`。IPv6/ST 环境能力用例只能按实际环境单独说明和跳过，不能借此过滤产品回归。
 
 通过本 demo 后，还应回归原生 Host/Host、Device/Device、异常断链和多次初始化/释放，并做长时间及大 Tensor 压力测试。生产化还需另行评估多 MR、多 QP、版本协商、监控和安全隔离。
