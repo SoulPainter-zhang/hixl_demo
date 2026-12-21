@@ -30,13 +30,25 @@ def validate_hello(message: dict, args, remote_engine: str) -> int:
     return address
 
 
-def verify_tensor(torch, tensor, value: int, phase: str) -> None:
-    torch.npu.synchronize()
-    if bool(torch.all(tensor == value).item()):
-        LOG.info("PASS full HBM verification: phase=%s value=0x%02x bytes=%d", phase, value, tensor.numel())
-        return
-    mismatches = int(torch.count_nonzero(tensor != value).item())
-    raise RuntimeError(f"full HBM verification failed at {phase}: {mismatches} bytes differ")
+def verify_tensor(torch, tensor, value: int, phase: str, attempts: int = 20, wait_s: float = 0.1) -> None:
+    # RDMA wire completion can precede visibility to local NPU reads by 60-200 ms.
+    # Poll within a fixed bound so delayed data is accepted without hiding corruption.
+    last_mismatches = -1
+    for attempt in range(attempts):
+        torch.npu.synchronize()
+        if bool(torch.all(tensor == value).item()):
+            if attempt == 0:
+                LOG.info("PASS full HBM verification: phase=%s value=0x%02x bytes=%d", phase, value, tensor.numel())
+            else:
+                LOG.info("PASS full HBM verification after %d retries: phase=%s value=0x%02x bytes=%d",
+                         attempt, phase, value, tensor.numel())
+            return
+        last_mismatches = int(torch.count_nonzero(tensor != value).item())
+        LOG.info("HBM verification retry %d/%d at %s: %d bytes differ",
+                 attempt + 1, attempts, phase, last_mismatches)
+        if attempt + 1 < attempts:
+            time.sleep(wait_s)
+    raise RuntimeError(f"full HBM verification failed at {phase}: {last_mismatches} bytes differ")
 
 
 def run(args) -> None:

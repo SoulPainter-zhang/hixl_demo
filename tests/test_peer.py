@@ -168,6 +168,32 @@ class PeerTest(unittest.TestCase):
         peer.verify_tensor(torch, tensor, 0x11, "appliance_write")
         self.assertEqual(parent.mock_calls, [mock.call.synchronize(), mock.call.all(tensor == 0x11)])
 
+    def test_verify_tensor_retries_until_remote_write_is_visible(self):
+        npu = types.SimpleNamespace(synchronize=mock.Mock())
+        torch = types.SimpleNamespace(
+            npu=npu,
+            all=mock.Mock(side_effect=[FakeScalar(False), FakeScalar(True)]),
+            count_nonzero=mock.Mock(return_value=FakeScalar(4096)))
+        with mock.patch.object(peer.time, "sleep") as sleep:
+            try:
+                peer.verify_tensor(torch, FakeTensor(4096), 0x11, "appliance_write")
+            except RuntimeError as exc:
+                self.fail(f"delayed visibility was not retried: {exc}")
+        self.assertEqual(torch.all.call_count, 2)
+        self.assertEqual(npu.synchronize.call_count, 2)
+        sleep.assert_called_once_with(0.1)
+
+    def test_verify_tensor_bounded_poll_still_rejects_corrupt_data(self):
+        torch = types.SimpleNamespace(
+            npu=types.SimpleNamespace(synchronize=mock.Mock()),
+            all=mock.Mock(return_value=FakeScalar(False)),
+            count_nonzero=mock.Mock(return_value=FakeScalar(7)))
+        with mock.patch.object(peer.time, "sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "7 bytes differ"):
+                peer.verify_tensor(torch, FakeTensor(4096), 0x11, "appliance_write")
+        self.assertEqual(torch.all.call_count, 20)
+        self.assertEqual(sleep.call_count, 19)
+
     def test_initialization_and_registration_failures_still_finalize(self):
         for stage in ("initialize", "register"):
             with self.subTest(stage=stage):
