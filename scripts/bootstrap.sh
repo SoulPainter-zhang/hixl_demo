@@ -93,7 +93,12 @@ packages=("${hcomm_packages[0]}" "${hixl_packages[0]}")
 mkdir -p "${ROOT}/build_out"
 sha256sum "${packages[@]}" | tee "${ROOT}/build_out/packages.sha256"
 if [[ ${INSTALL} -eq 1 ]]; then
-    bash "${ROOT}/scripts/install.sh" --apply
+    if ! bash "${ROOT}/scripts/install.sh" --apply; then
+        echo "ERROR: bootstrap installation did not complete; install was skipped or failed." >&2
+        echo "To authorize installation, stop NPU jobs and run:" >&2
+        echo "HIXL_DEMO_CONFIRM_INSTALL=YES bash ${ROOT}/scripts/install.sh --apply" >&2
+        exit 2
+    fi
 fi
 cat <<EOF
 Build complete. On BOTH hosts use the same commits and run:

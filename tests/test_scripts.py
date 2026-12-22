@@ -71,6 +71,29 @@ class ScriptTest(unittest.TestCase):
         first_build = bootstrap.index('bash build.sh --ut --noexec')
         self.assertLess(bootstrap.index(prepare), first_build)
 
+    def test_versions_pin_hybrid_fixes(self):
+        versions = (ROOT / "versions.env").read_text(encoding="utf-8")
+        self.assertIn("HCOMM_COMMIT=735605dedacb75e862432e78925232206fa1609b", versions)
+        self.assertIn("HIXL_COMMIT=74ee2367973af9dd128aa2649a6c40a0064b364d", versions)
+
+    def test_bootstrap_reports_install_failure(self):
+        bootstrap = (ROOT / "scripts" / "bootstrap.sh").read_text(encoding="utf-8")
+        match = re.search(r"^if \[\[ \$\{INSTALL\} -eq 1 \]\]; then\n.*?^fi$", bootstrap, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match)
+        with tempfile.TemporaryDirectory() as temp:
+            demo_root = Path(temp)
+            scripts = demo_root / "scripts"
+            scripts.mkdir()
+            (scripts / "install.sh").write_text(
+                "#!/usr/bin/env bash\necho 'confirmation required' >&2\nexit 2\n", encoding="utf-8")
+            command = f"set -euo pipefail\nROOT=$1\nINSTALL=1\n{match.group()}\n"
+            result = subprocess.run(
+                [BASH, "-c", command, "test", shell_path(demo_root)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("ERROR: bootstrap installation did not complete", result.stderr)
+            self.assertIn("HIXL_DEMO_CONFIRM_INSTALL=YES", result.stderr)
+            self.assertIn("scripts/install.sh --apply", result.stderr)
+
     def test_all_run_install_and_rollback_arguments_use_equals(self):
         script = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
         calls = [line for line in script.splitlines() if "bash " in line and "--install-path" in line]
